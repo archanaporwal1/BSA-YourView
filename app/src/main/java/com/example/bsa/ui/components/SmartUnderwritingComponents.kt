@@ -402,8 +402,8 @@ private fun IntelMetricTile(
 
 /**
  * Segment-Aware Interactive What-If Loan, OD/CC & Post-Loan FOIR Calculator:
- * Adapts rate, tenure, FOIR norms, and revolving OD/CC utilization math to each of the 4 Indian segments
- * (Auto Loan, Business Loan, Working Capital, Home Loan).
+ * Adapts rate, tenure, FOIR norms, and revolving OD/CC utilization math to each of the 8 Indian segments
+ * (Auto, Personal, Business, Working Capital, Home, LAP, Education, Equipment).
  */
 @Composable
 fun WhatIfLoanCalculatorCard(
@@ -420,15 +420,23 @@ fun WhatIfLoanCalculatorCard(
 
     val (minRate, maxRate) = when (activeSegment.productType) {
         ProductType.AUTO_LOAN -> 8f to 16f
+        ProductType.PERSONAL_LOAN -> 10f to 22f
         ProductType.BUSINESS_LOAN -> 10f to 24f
         ProductType.WORKING_CAPITAL -> 8f to 18f
         ProductType.HOME_LOAN -> 7.5f to 13f
+        ProductType.LOAN_AGAINST_PROPERTY -> 8f to 14f
+        ProductType.EDUCATION_LOAN -> 7.5f to 13f
+        ProductType.EQUIPMENT_LOAN -> 9f to 16f
     }
     val (minYears, maxYears) = when (activeSegment.productType) {
         ProductType.AUTO_LOAN -> 1f to 7f
+        ProductType.PERSONAL_LOAN -> 1f to 5f
         ProductType.BUSINESS_LOAN -> 1f to 5f
         ProductType.WORKING_CAPITAL -> 1f to 1f
         ProductType.HOME_LOAN -> 5f to 30f
+        ProductType.LOAN_AGAINST_PROPERTY -> 3f to 20f
+        ProductType.EDUCATION_LOAN -> 3f to 15f
+        ProductType.EQUIPMENT_LOAN -> 2f to 7f
     }
     val maxSliderLakhs = remember(activeSegment) {
         maxOf(200f, ((activeSegment.maxEligibleAmount / 100000.0) * 1.5).toFloat().coerceAtMost(1000f))
@@ -461,8 +469,17 @@ fun WhatIfLoanCalculatorCard(
     }
     val foirIncomeBase = when (activeSegment.productType) {
         ProductType.HOME_LOAN -> intel.estimatedNetMonthlyIncome.takeIf { it > 0.0 } ?: intel.avgMonthlyBusinessCredits
+        ProductType.PERSONAL_LOAN,
+        ProductType.EDUCATION_LOAN -> if (intel.avgMonthlySalaryCredits >= 12000.0) {
+            intel.avgMonthlySalaryCredits
+        } else {
+            maxOf(intel.estimatedNetMonthlyIncome, intel.avgMonthlyBusinessCredits * 0.25)
+        }
         ProductType.AUTO_LOAN -> if (intel.avgMonthlySalaryCredits >= 15000.0) intel.avgMonthlySalaryCredits else (intel.avgMonthlyBusinessCredits * 0.22)
-        else -> maxOf(intel.estimatedNetMonthlyIncome, intel.avgMonthlyBusinessCredits * 0.20)
+        ProductType.BUSINESS_LOAN,
+        ProductType.WORKING_CAPITAL,
+        ProductType.LOAN_AGAINST_PROPERTY,
+        ProductType.EQUIPMENT_LOAN -> maxOf(intel.estimatedNetMonthlyIncome, intel.avgMonthlyBusinessCredits * 0.20)
     }
     val totalPostLoanEmi = intel.avgMonthlyEmiObligation + proposedEmi
     val postLoanFoir = if (foirIncomeBase > 0.0) {
@@ -511,7 +528,7 @@ fun WhatIfLoanCalculatorCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // 4-Segment Selector Chip Strip
+        // 8-Segment Selector Chip Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -603,6 +620,66 @@ fun WhatIfLoanCalculatorCard(
                 color = foirColor,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
+        }
+
+        val dualTermMonths = if (activeSegment.isRevolvingFacility) 36 else tenureMonths
+        val dualTermEmi = remember(proposedPrincipal, ratePct, dualTermMonths, proposedEmi, activeSegment.isRevolvingFacility) {
+            if (activeSegment.isRevolvingFacility) {
+                CreditIntelligenceEngine.calculateMonthlyEmi(proposedPrincipal, ratePct.toDouble(), 36)
+            } else {
+                proposedEmi
+            }
+        }
+        val dualOdMonthlyInterest = remember(proposedPrincipal, ratePct, wcUtilPct) {
+            (proposedPrincipal * (wcUtilPct / 100.0)) * (ratePct / 100.0) / 12.0
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.testTag("simulator_od_vs_emi_strip")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "OD Int (@ ${wcUtilPct.roundToInt()}% util)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${BsaFormatters.formatCurrency(dualOdMonthlyInterest, useCompactCurrency)}/mo",
+                        fontFamily = JetBrainsMono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Term EMI (${dualTermMonths}m)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${BsaFormatters.formatCurrency(dualTermEmi, useCompactCurrency)}/mo",
+                        fontFamily = JetBrainsMono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(12.dp))

@@ -22,10 +22,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.bsa.engine.CreditIntelligenceEngine
 import com.example.bsa.engine.CreditIntelligenceSummary
 import com.example.bsa.engine.EligibilityStatus
 import com.example.bsa.engine.SegmentEligibilityResult
 import com.example.bsa.model.AnalysisReport
+import com.example.bsa.model.BusinessType
 import com.example.bsa.model.ProductType
 import com.example.bsa.service.EligibilityCalculatorService
 import com.example.bsa.service.SummarizedMetricsInput
@@ -34,9 +36,10 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 /**
- * Interactive 4-Segment Loan Eligibility Matrix Card:
+ * Interactive 8-Segment Loan Eligibility Matrix Card:
  * Displays distinct Indian banking/NBFC underwriting calculations across
- * Auto Loan, Business Loan, Working Capital (OD/CC), and Home Loan.
+ * Auto Loan, Personal Loan, Business Loan, Working Capital (OD/CC), Home Loan,
+ * Loan Against Property (LAP), Education Loan, and Equipment Finance.
  */
 @Composable
 fun SegmentEligibilityMatrixCard(
@@ -72,7 +75,7 @@ fun SegmentEligibilityMatrixCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "4-Segment Loan Eligibility",
+                    text = "8-Segment Loan Eligibility",
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -558,31 +561,40 @@ private fun SegmentMiniStat(
 
 fun segmentDisplayLabel(type: ProductType): String = when (type) {
     ProductType.AUTO_LOAN -> "Auto Loan"
+    ProductType.PERSONAL_LOAN -> "Personal Loan"
     ProductType.BUSINESS_LOAN -> "Business Loan"
     ProductType.WORKING_CAPITAL -> "Working Capital"
     ProductType.HOME_LOAN -> "Home Loan"
+    ProductType.LOAN_AGAINST_PROPERTY -> "LAP (Property)"
+    ProductType.EDUCATION_LOAN -> "Education Loan"
+    ProductType.EQUIPMENT_LOAN -> "Equipment Loan"
 }
 
 fun segmentIcon(type: ProductType): ImageVector = when (type) {
     ProductType.AUTO_LOAN -> Icons.Filled.DirectionsCar
+    ProductType.PERSONAL_LOAN -> Icons.Filled.Person
     ProductType.BUSINESS_LOAN -> Icons.Filled.BusinessCenter
     ProductType.WORKING_CAPITAL -> Icons.Filled.AccountBalanceWallet
     ProductType.HOME_LOAN -> Icons.Filled.Home
+    ProductType.LOAN_AGAINST_PROPERTY -> Icons.Filled.Apartment
+    ProductType.EDUCATION_LOAN -> Icons.Filled.School
+    ProductType.EQUIPMENT_LOAN -> Icons.Filled.PrecisionManufacturing
 }
 
 /**
  * Interactive YourView Quick Eligibility Calculator powered by [EligibilityCalculatorService].
  * Pre-populated from the active report's summarized transaction metrics (Total Inflow, Total Outflow,
  * Average Balance, OD Utilization %, Internal Credits, Cheque Bounces, and EMI Returns) so underwriters
- * can tweak metrics and test instant 4-segment funding eligibility.
+ * can tweak metrics and test instant 8-segment funding eligibility.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickMetricsEligibilityCalculatorCard(
     report: AnalysisReport,
     useCompactCurrency: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val baseline = remember(report.reportId, report.transactions.size) {
+    val baseline = remember(report.reportId, report.transactions.size, report.config.businessType) {
         EligibilityCalculatorService.calculateFromReport(report).input
     }
     var expanded by remember(report.reportId) { mutableStateOf(false) }
@@ -593,9 +605,10 @@ fun QuickMetricsEligibilityCalculatorCard(
     var internalCrInput by remember(baseline) { mutableStateOf(baseline.internalCreditsTotal.roundToLong().toString()) }
     var chqBounceInput by remember(baseline) { mutableStateOf(baseline.chequeBounceCount.toString()) }
     var emiReturnInput by remember(baseline) { mutableStateOf(baseline.emiReturnCount.toString()) }
+    var businessTypeInput by remember(baseline) { mutableStateOf(baseline.businessType) }
 
     val quickResult = remember(
-        inflowInput, outflowInput, avgBalInput, odUtilInput, internalCrInput, chqBounceInput, emiReturnInput, baseline
+        inflowInput, outflowInput, avgBalInput, odUtilInput, internalCrInput, chqBounceInput, emiReturnInput, businessTypeInput, baseline
     ) {
         EligibilityCalculatorService.calculateFromMetrics(
             baseline.copy(
@@ -605,7 +618,8 @@ fun QuickMetricsEligibilityCalculatorCard(
                 odUtilizationPct = odUtilInput.toDoubleOrNull() ?: 0.0,
                 internalCreditsTotal = internalCrInput.toDoubleOrNull() ?: 0.0,
                 chequeBounceCount = chqBounceInput.toIntOrNull() ?: 0,
-                emiReturnCount = emiReturnInput.toIntOrNull() ?: 0
+                emiReturnCount = emiReturnInput.toIntOrNull() ?: 0,
+                businessType = businessTypeInput
             )
         )
     }
@@ -642,7 +656,7 @@ fun QuickMetricsEligibilityCalculatorCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Adjust Inflow, Outflow, Avg Bal & OD Util % for instant 4-segment eligibility",
+                    text = "Adjust Inflow, Outflow, Avg Bal & OD Util % for instant 8-segment eligibility",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -721,6 +735,52 @@ fun QuickMetricsEligibilityCalculatorCard(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Business Type (Optional)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Personal Loan stays unchanged",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BusinessType.entries.forEach { entityType ->
+                            val selected = businessTypeInput == entityType
+                            FilterChip(
+                                selected = selected,
+                                onClick = { businessTypeInput = entityType },
+                                label = {
+                                    Text(
+                                        text = entityType.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("quick_calc_business_type_${entityType.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -738,29 +798,60 @@ fun QuickMetricsEligibilityCalculatorCard(
                             color = if (quickResult.riskHaircutPct > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.SemiBold
                         )
+                        val utilRatio = ((odUtilInput.toDoubleOrNull() ?: 80.0).coerceIn(10.0, 100.0)) / 100.0
                         quickResult.segments.forEach { seg ->
-                            Row(
+                            val eqOdMonthlyInt = if (seg.recommendedAmount > 0.0) {
+                                if (seg.isRevolvingFacility) {
+                                    seg.maxMonthlyServicing
+                                } else {
+                                    (seg.recommendedAmount * utilRatio) * (seg.benchmarkRatePct / 100.0) / 12.0
+                                }
+                            } else 0.0
+                            val eqTermEmi = if (seg.recommendedAmount > 0.0) {
+                                if (seg.isRevolvingFacility) {
+                                    CreditIntelligenceEngine.calculateMonthlyEmi(seg.recommendedAmount, seg.benchmarkRatePct, 36)
+                                } else {
+                                    seg.maxMonthlyServicing
+                                }
+                            } else 0.0
+
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
-                                Text(
-                                    text = seg.productType.displayName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = BsaFormatters.formatCurrency(seg.recommendedAmount, useCompactCurrency),
-                                    fontFamily = JetBrainsMono,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (seg.recommendedAmount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = seg.productType.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = BsaFormatters.formatCurrency(seg.recommendedAmount, useCompactCurrency),
+                                        fontFamily = JetBrainsMono,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (seg.recommendedAmount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                if (seg.recommendedAmount > 0.0) {
+                                    Text(
+                                        text = "OD Int @${(utilRatio * 100).toInt()}%: ${BsaFormatters.formatCurrency(eqOdMonthlyInt, useCompactCurrency)}/mo  •  ${if (seg.isRevolvingFacility) "36m" else "${seg.benchmarkTenureMonths}m"} EMI: ${BsaFormatters.formatCurrency(eqTermEmi, useCompactCurrency)}/mo",
+                                        fontFamily = JetBrainsMono,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -777,6 +868,7 @@ fun QuickMetricsEligibilityCalculatorCard(
                         internalCrInput = baseline.internalCreditsTotal.roundToLong().toString()
                         chqBounceInput = baseline.chequeBounceCount.toString()
                         emiReturnInput = baseline.emiReturnCount.toString()
+                        businessTypeInput = baseline.businessType
                     },
                     modifier = Modifier.fillMaxWidth()
                 )

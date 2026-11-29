@@ -6,6 +6,7 @@
 
     <string name="nav_analyze">Analyze</string>
     <string name="nav_report">Report</string>
+    <string name="nav_tools">Tools</string>
     <string name="nav_history">Cases</string>
     <string name="nav_settings">Settings</string>
 
@@ -19,6 +20,9 @@
     <string name="btn_share_excel">Share .xlsx</string>
     <string name="btn_export_pdf">Export PDF Summary (.pdf)</string>
     <string name="btn_share_pdf">Share PDF</string>
+    <string name="btn_export_csv">Export Tally/Excel CSV</string>
+    <string name="btn_share_csv">Share CSV</string>
+    <string name="btn_copy_sanction_note">Copy Sanction Note</string>
 
     <string name="section_applicant_facility">Applicant &amp; Facility Parameters</string>
     <string name="label_applicant_id">Applicant ID</string>

@@ -11,8 +11,12 @@ import com.example.bsa.data.BsaDatabase
 import com.example.bsa.data.BsaRepository
 import com.example.bsa.data.SavedCaseSummary
 import com.example.bsa.data.SettingsStore
+import com.example.bsa.engine.CaseComparisonEngine
+import com.example.bsa.engine.CaseComparisonResult
 import com.example.bsa.engine.CreditIntelligenceEngine
+import com.example.bsa.engine.DeepUnderwritingAnalytics
 import com.example.bsa.engine.PdfPasswordRequiredException
+import com.example.bsa.engine.RankOneUnderwritingEngine
 import com.example.bsa.engine.UnderwritingAnalyticsEngine
 import com.example.bsa.model.*
 import java.util.Calendar
@@ -33,6 +37,7 @@ import java.io.File
 enum class AppDestination(val label: String) {
     ANALYZE("Analyze"),
     REPORT("Report"),
+    TOOLS("Tools"),
     HISTORY("Cases"),
     SETTINGS("Settings")
 }
@@ -48,6 +53,7 @@ enum class ReportSubTab(val label: String) {
 
 enum class LedgerQuickFilter(val label: String) {
     ALL("All"),
+    EXCLUDE_SELF_SISTER("Excl. Self/Sister"),
     HIGH_VALUE("≥ ₹1L"),
     BOUNCES("Bounces & Rev"),
     CASH("Cash"),
@@ -94,6 +100,9 @@ data class BsaUiState(
     // Full unfiltered backing transactions for instant live date-range re-filtering on Dashboard
     val fullReportTransactions: List<BankTransaction> = emptyList(),
     val baseReportMetadata: AccountMetadata? = null,
+    val rawBaselineMetadata: AccountMetadata? = null,
+    val rawBaselineTransactions: List<BankTransaction> = emptyList(),
+    val forceOfflineAnalysisMode: Boolean = false,
     val activeVerifiedHolidays: Map<String, String> = emptyMap(),
     val ledgerSearchQuery: String = "",
     val ledgerCategoryFilter: String = "All",
@@ -104,7 +113,9 @@ data class BsaUiState(
     val exportStageMessage: String = "",
     val pendingShareFile: File? = null,
     val pendingShareMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    val pendingShareTitle: String = "Share 18-Tab Underwriting Excel"
+    val pendingShareTitle: String = "Share 18-Tab Underwriting Excel",
+    val isLoadingComparison: Boolean = false,
+    val activeCaseComparison: CaseComparisonResult? = null
 )
 
 class BsaViewModel(application: Application) : AndroidViewModel(application) {
@@ -213,6 +224,10 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCloudAiAssist(enabled: Boolean) {
         updateSettings { it.copy(cloudAiAssistEnabled = enabled) }
+    }
+
+    fun updateForceOfflineAnalysisMode(forceOffline: Boolean) {
+        _uiState.update { it.copy(forceOfflineAnalysisMode = forceOffline) }
     }
 
     fun currentAppVersionDisplay(): String =
@@ -629,6 +644,22 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(config = it.config.copy(sourceName = value)) }
     }
 
+    fun updateApplicantName(value: String) {
+        _uiState.update { it.copy(config = it.config.copy(applicantName = value)) }
+    }
+
+    fun updateBusinessName(value: String) {
+        _uiState.update { it.copy(config = it.config.copy(businessName = value)) }
+    }
+
+    fun updateBusinessType(type: BusinessType) {
+        _uiState.update { it.copy(config = it.config.copy(businessType = type)) }
+    }
+
+    fun updateExcludeInternalFromAbbAndTxns(exclude: Boolean) {
+        _uiState.update { it.copy(config = it.config.copy(excludeInternalFromAbbAndTxns = exclude)) }
+    }
+
     fun updateProductType(type: ProductType) {
         _uiState.update { it.copy(config = it.config.copy(productType = type)) }
     }
@@ -894,6 +925,27 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun buildPdQuerySheetText(): String? {
+        val report = _uiState.value.activeReport ?: return null
+        val summary = RankOneUnderwritingEngine.analyze(report)
+        return RankOneUnderwritingEngine.buildPdQuerySheetText(report, summary)
+    }
+
+    fun buildSanctionNoteText(): String? {
+        val state = _uiState.value
+        val report = state.activeReport ?: return null
+        val intel = CreditIntelligenceEngine.evaluate(report)
+        val deep = DeepUnderwritingAnalytics.analyze(report)
+        val summary = RankOneUnderwritingEngine.analyze(report, intel, deep)
+        return RankOneUnderwritingEngine.buildSanctionNoteText(
+            report = report,
+            intel = intel,
+            deep = deep,
+            summary = summary,
+            camProfile = state.activeCamProfile
+        )
+    }
+
     fun notifyStatus(message: String) {
         _uiState.update { it.copy(statusMessage = message) }
     }
@@ -940,16 +992,16 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val onlineNow = connectivityMonitor.checkCurrentlyOnline()
-            val hybridMode = onlineNow && current.settings.onlineAccuracyBoostEnabled
+            val hybridMode = onlineNow && current.settings.onlineAccuracyBoostEnabled && !current.forceOfflineAnalysisMode
             _uiState.update {
                 it.copy(
                     isDeviceOnline = onlineNow,
                     isAnalyzing = true,
                     analysisProgress = 0.03f,
                     analysisStageMessage = if (hybridMode) {
-                        "Initializing Online Hybrid BSA-YourView PDFBox engine..."
+                        "Initializing Online Hybrid Complex BSA-YourView engine..."
                     } else {
-                        "Initializing offline BSA-YourView PDFBox engine..."
+                        "Initializing 100% offline deterministic BSA-YourView engine..."
                     },
                     stagedFiles = it.stagedFiles.map { f ->
                         f.copy(
@@ -968,6 +1020,7 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
                     config = effectiveConfig,
                     settings = current.settings,
                     isDeviceOnline = onlineNow,
+                    strictOfflineOverride = current.forceOfflineAnalysisMode,
                     onStageUpdate = { msg ->
                         _uiState.update { it.copy(analysisStageMessage = msg) }
                     },
@@ -1007,6 +1060,8 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
                         activeCamProfile = initialCam,
                         fullReportTransactions = result.fullUnfilteredTransactions,
                         baseReportMetadata = result.baseMetadata,
+                        rawBaselineMetadata = result.rawBaseMetadata,
+                        rawBaselineTransactions = result.rawBaselineTransactions,
                         activeVerifiedHolidays = result.verifiedHolidaysByIso,
                         activeDestination = AppDestination.REPORT,
                         activeReportTab = ReportSubTab.OVERVIEW,
@@ -1017,7 +1072,7 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
                         statusMessage = if (result.report.onlineEnrichment.usedOnlineBoost) {
                             "Online Hybrid Audit complete: ${result.report.transactions.size} txns (${result.report.onlineEnrichment.enrichedTransactionsCount} enriched)$skippedSummary."
                         } else {
-                            "Analysis complete: ${result.report.transactions.size} transactions audited$skippedSummary."
+                            "Offline Deterministic Audit complete: ${result.report.transactions.size} transactions audited$skippedSummary."
                         }
                     )
                 }
@@ -1058,6 +1113,104 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun rerunReportWithMode(strictOffline: Boolean) {
+        val current = _uiState.value
+        val activeReport = current.activeReport ?: return
+        val rawMeta = current.rawBaselineMetadata ?: current.baseReportMetadata ?: activeReport.metadata
+        val rawTxns = current.rawBaselineTransactions.ifEmpty {
+            current.fullReportTransactions.ifEmpty { activeReport.transactions }
+        }
+        val onlineNow = connectivityMonitor.checkCurrentlyOnline()
+        if (!strictOffline && !onlineNow) {
+            _uiState.update {
+                it.copy(
+                    isDeviceOnline = false,
+                    statusMessage = "Internet connection unavailable. Running 100% Offline Deterministic Mode."
+                )
+            }
+            return
+        }
+        val effectiveSettings = if (!strictOffline && !current.settings.onlineAccuracyBoostEnabled) {
+            val upgraded = current.settings.copy(onlineAccuracyBoostEnabled = true)
+            settingsStore.save(upgraded)
+            upgraded
+        } else {
+            current.settings
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDeviceOnline = onlineNow,
+                    settings = effectiveSettings,
+                    forceOfflineAnalysisMode = strictOffline,
+                    isAnalyzing = true,
+                    analysisProgress = 0.65f,
+                    analysisStageMessage = if (strictOffline) {
+                        "Re-running in 100% Strict Offline Deterministic Mode..."
+                    } else {
+                        "Re-running in Online Hybrid Complex Mode..."
+                    },
+                    errorBanner = null,
+                    statusMessage = null
+                )
+            }
+            try {
+                val result = repository.reAnalyzeInMemoryReport(
+                    config = activeReport.config,
+                    rawMeta = rawMeta,
+                    rawTransactions = rawTxns,
+                    fileAudits = activeReport.fileAudits,
+                    settings = effectiveSettings,
+                    isDeviceOnline = onlineNow,
+                    strictOfflineOverride = strictOffline,
+                    onStageUpdate = { msg ->
+                        _uiState.update { it.copy(analysisStageMessage = msg) }
+                    },
+                    onProgressUpdate = { prog ->
+                        _uiState.update { it.copy(analysisProgress = prog.coerceIn(0f, 1f)) }
+                    }
+                )
+                val finalReport = result.report.copy(
+                    reportId = activeReport.reportId,
+                    generatedAtMillis = activeReport.generatedAtMillis
+                )
+                runCatching { repository.saveReport(finalReport) }
+                val updatedIntel = CreditIntelligenceEngine.evaluate(finalReport)
+                val updatedCam = camProfileStore.load(finalReport.reportId)
+                    ?: UnderwriterCamProfile.defaultForReport(updatedIntel)
+                _uiState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        analysisProgress = 1f,
+                        analysisStageMessage = "",
+                        activeReport = finalReport,
+                        activeCamProfile = updatedCam,
+                        fullReportTransactions = result.fullUnfilteredTransactions,
+                        baseReportMetadata = result.baseMetadata,
+                        rawBaselineMetadata = result.rawBaseMetadata,
+                        rawBaselineTransactions = result.rawBaselineTransactions,
+                        activeVerifiedHolidays = result.verifiedHolidaysByIso,
+                        statusMessage = if (finalReport.onlineEnrichment.usedOnlineBoost) {
+                            "Upgraded to Online Hybrid Mode: ${finalReport.onlineEnrichment.enrichedTransactionsCount} txn(s) enriched."
+                        } else {
+                            "Re-computed in 100% Strict Offline Mode."
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        analysisProgress = 0f,
+                        analysisStageMessage = "",
+                        errorBanner = "Unable to switch engine mode: ${e.localizedMessage}"
+                    )
+                }
+            }
+        }
+    }
+
     fun openSavedCase(reportId: String) {
         viewModelScope.launch {
             val loaded = repository.loadReportById(reportId)
@@ -1070,6 +1223,8 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
                         activeCamProfile = savedCam,
                         fullReportTransactions = loaded.transactions,
                         baseReportMetadata = loaded.metadata,
+                        rawBaselineMetadata = loaded.metadata,
+                        rawBaselineTransactions = loaded.transactions,
                         activeVerifiedHolidays = emptyMap(),
                         activeDestination = AppDestination.REPORT,
                         activeReportTab = ReportSubTab.OVERVIEW,
@@ -1098,6 +1253,36 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    fun loadCasesForComparison(firstId: String, secondId: String) {
+        if (firstId == secondId) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingComparison = true) }
+            val result = withContext(Dispatchers.Default) {
+                val baseline = repository.loadReportById(firstId)
+                val target = repository.loadReportById(secondId)
+                if (baseline != null && target != null) {
+                    CaseComparisonEngine.compare(baseline, target)
+                } else {
+                    null
+                }
+            }
+            _uiState.update {
+                if (result != null) {
+                    it.copy(isLoadingComparison = false, activeCaseComparison = result)
+                } else {
+                    it.copy(
+                        isLoadingComparison = false,
+                        errorBanner = "Unable to load selected cases for comparison."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissCaseComparison() {
+        _uiState.update { it.copy(activeCaseComparison = null) }
     }
 
     fun exportActiveReportToUri(uri: Uri) {
@@ -1291,12 +1476,90 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
         return "BSA_YourView_${id}${dateSuffix}.xlsx"
     }
 
+    fun exportCsvToUri(uri: Uri, transactionsOverride: List<BankTransaction>? = null) {
+        val report = _uiState.value.activeReport ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    exportProgress = 0.25f,
+                    exportStageMessage = "Building UTF-8 Tally/Excel ledger CSV...",
+                    errorBanner = null
+                )
+            }
+            try {
+                repository.exportCsvToUri(report, uri, transactionsOverride)
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStageMessage = "",
+                        statusMessage = "Categorized CSV ledger saved (.csv)."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageMessage = "",
+                        errorBanner = "CSV export failed: ${e.localizedMessage}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun prepareShareCsv(transactionsOverride: List<BankTransaction>? = null) {
+        val report = _uiState.value.activeReport ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    exportProgress = 0.25f,
+                    exportStageMessage = "Preparing shareable ledger CSV...",
+                    errorBanner = null
+                )
+            }
+            try {
+                val file = repository.exportCsvToCacheFile(report, transactionsOverride)
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 1f,
+                        exportStageMessage = "",
+                        pendingShareFile = file,
+                        pendingShareMimeType = "text/csv",
+                        pendingShareTitle = "Share Categorized Ledger CSV"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportProgress = 0f,
+                        exportStageMessage = "",
+                        errorBanner = "Unable to prepare CSV: ${e.localizedMessage}"
+                    )
+                }
+            }
+        }
+    }
+
     fun defaultPdfSummaryFilename(): String {
         val report = _uiState.value.activeReport
         val id = report?.config?.applicantId
             ?.replace(Regex("""[^A-Za-z0-9_-]"""), "_")
             ?.ifBlank { "Report" } ?: "Report"
         return "BSA_YourView_${id}_Summary.pdf"
+    }
+
+    fun defaultCsvFilename(): String {
+        val report = _uiState.value.activeReport
+        val id = report?.config?.applicantId
+            ?.replace(Regex("""[^A-Za-z0-9_-]"""), "_")
+            ?.ifBlank { "Report" } ?: "Report"
+        return "BSA_YourView_${id}_Ledger.csv"
     }
 
     private fun queryFileMeta(context: Context, uri: Uri): Pair<String, Long> {

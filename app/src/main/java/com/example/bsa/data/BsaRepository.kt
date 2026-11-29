@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.bsa.engine.*
 import com.example.bsa.model.*
 import com.example.bsa.service.BankStatementParser
+import com.example.bsa.service.CsvLedgerExporter
 import com.example.bsa.service.ExcelReportGenerator
 import com.example.bsa.service.OnlineEnrichmentService
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,9 @@ data class PipelineExecutionResult(
     val baseMetadata: AccountMetadata,
     val fullUnfilteredTransactions: List<BankTransaction>,
     val verifiedHolidaysByIso: Map<String, String> = emptyMap(),
-    val skippedFailedFiles: List<Pair<String, String>> = emptyList()
+    val skippedFailedFiles: List<Pair<String, String>> = emptyList(),
+    val rawBaseMetadata: AccountMetadata = baseMetadata,
+    val rawBaselineTransactions: List<BankTransaction> = fullUnfilteredTransactions
 )
 
 class BsaRepository(
@@ -44,6 +47,7 @@ class BsaRepository(
         config: ApplicantConfig,
         settings: AppSettings = AppSettings(),
         isDeviceOnline: Boolean = false,
+        strictOfflineOverride: Boolean = false,
         onStageUpdate: (String) -> Unit,
         onProgressUpdate: (Float) -> Unit = {},
         onFileStatusUpdate: (fileId: String, status: QueueFileStatus, note: String?, detectedBank: String?, txnCount: Int?) -> Unit = { _, _, _, _, _ -> }
@@ -52,6 +56,7 @@ class BsaRepository(
             throw IllegalArgumentException("Attach at least one bank statement ePDF to run analysis.")
         }
 
+        val effectiveOnline = isDeviceOnline && !strictOfflineOverride
         val parsedFiles = mutableListOf<ParsedStatementFile>()
         val audits = mutableListOf<FileForensicAudit>()
         val skippedFailed = mutableListOf<Pair<String, String>>()
@@ -90,12 +95,12 @@ class BsaRepository(
                 )
 
                 // Online Hybrid Fallback: recover non-standard layouts if deterministic parser extracted 0 rows
-                if (parsed.transactions.isEmpty() && isDeviceOnline && settings.onlineAccuracyBoostEnabled && settings.cloudAiAssistEnabled) {
+                if (parsed.transactions.isEmpty() && effectiveOnline && settings.onlineAccuracyBoostEnabled && settings.cloudAiAssistEnabled) {
                     val (recoveredParsed, recoveredCount) = onlineEnrichmentService.attemptLayoutRecoveryIfNeeded(
                         parsed = parsed,
                         rawPdfText = extraction.fullText,
                         facilityType = config.facilityType,
-                        isDeviceOnline = isDeviceOnline,
+                        isDeviceOnline = effectiveOnline,
                         onlineBoostEnabled = settings.onlineAccuracyBoostEnabled,
                         cloudAiAssistEnabled = settings.cloudAiAssistEnabled,
                         onStageUpdate = onStageUpdate
@@ -142,14 +147,16 @@ class BsaRepository(
         }
 
         // Stage 3: Deduplicate overlapping dates, normalize polarity & categorize transactions
-        onProgressUpdate(0.65f)
+        onProgressUpdate(0.62f)
         onStageUpdate("Stage 3/5: Merging ${parsedFiles.size} statement(s), fuzzy self-matching (${settings.fuzzySelfMatchThreshold}%) & categorizing...")
+        val entityNames = FuzzyMatcherAndCategorizer.parseEntityNames(config.applicantName, config.businessName)
         val (rawMeta, rawCategorizedTxns) = statementParser.mergeAndNormalize(
             parsedFiles = parsedFiles,
-            fuzzyThreshold = settings.fuzzySelfMatchThreshold
+            fuzzyThreshold = settings.fuzzySelfMatchThreshold,
+            additionalEntityNames = entityNames
         )
         if (rawCategorizedTxns.isEmpty()) {
-            val hint = if (!isDeviceOnline || !settings.onlineAccuracyBoostEnabled) {
+            val hint = if (!effectiveOnline || !settings.onlineAccuracyBoostEnabled) {
                 "Enable Online Accuracy Boost (Settings) to recover non-standard statement layouts, or upload an original text-based bank ePDF."
             } else {
                 "Verify the uploaded file is a genuine text-based Indian bank statement ePDF (not a photo/image scan)."
@@ -157,41 +164,208 @@ class BsaRepository(
             throw IllegalStateException("No transactions could be extracted from the attached PDF(s). $hint")
         }
 
-        // Stage 4: Online Hybrid Accuracy Boost (RBI IFSC Verification, Counterparty Bank Enrichment, Cloud AI Narration Assist, State Bank Holidays)
-        onProgressUpdate(0.78f)
+        // Execute enrichment + Offline-vs-Online diff computation
+        val result = executeEnrichmentAndAnalyze(
+            config = config,
+            rawMeta = rawMeta,
+            rawTransactions = rawCategorizedTxns,
+            fileAudits = audits,
+            settings = settings,
+            isDeviceOnline = isDeviceOnline,
+            strictOfflineOverride = strictOfflineOverride,
+            recoveredRowsCount = totalRecoveredRows,
+            skippedFailed = skippedFailed,
+            onStageUpdate = onStageUpdate,
+            onProgressUpdate = onProgressUpdate
+        )
+
+        saveReport(result.report)
+        onProgressUpdate(1.0f)
+        result
+    }
+
+    /**
+     * Re-runs Stage 4 (Enrichment) + Stage 5 (Underwriting & 8-Segment Eligibility) on an existing
+     * in-memory statement dataset so the user can toggle between 100% Strict Offline Mode and
+     * Online Hybrid Complex Mode and inspect the live Offline-vs-Online difference immediately.
+     */
+    suspend fun reAnalyzeInMemoryReport(
+        config: ApplicantConfig,
+        rawMeta: AccountMetadata,
+        rawTransactions: List<BankTransaction>,
+        fileAudits: List<FileForensicAudit>,
+        settings: AppSettings,
+        isDeviceOnline: Boolean,
+        strictOfflineOverride: Boolean,
+        onStageUpdate: (String) -> Unit = {},
+        onProgressUpdate: (Float) -> Unit = {}
+    ): PipelineExecutionResult = withContext(Dispatchers.Default) {
+        val result = executeEnrichmentAndAnalyze(
+            config = config,
+            rawMeta = rawMeta,
+            rawTransactions = rawTransactions,
+            fileAudits = fileAudits,
+            settings = settings,
+            isDeviceOnline = isDeviceOnline,
+            strictOfflineOverride = strictOfflineOverride,
+            recoveredRowsCount = 0,
+            skippedFailed = emptyList(),
+            onStageUpdate = onStageUpdate,
+            onProgressUpdate = onProgressUpdate
+        )
+        saveReport(result.report)
+        onProgressUpdate(1.0f)
+        result
+    }
+
+    private suspend fun executeEnrichmentAndAnalyze(
+        config: ApplicantConfig,
+        rawMeta: AccountMetadata,
+        rawTransactions: List<BankTransaction>,
+        fileAudits: List<FileForensicAudit>,
+        settings: AppSettings,
+        isDeviceOnline: Boolean,
+        strictOfflineOverride: Boolean,
+        recoveredRowsCount: Int,
+        skippedFailed: List<Pair<String, String>>,
+        onStageUpdate: (String) -> Unit,
+        onProgressUpdate: (Float) -> Unit
+    ): PipelineExecutionResult {
+        val entityNames = FuzzyMatcherAndCategorizer.parseEntityNames(config.applicantName, config.businessName)
+        val entityTaggedTransactions = if (entityNames.isNotEmpty()) {
+            FuzzyMatcherAndCategorizer.reapplyEntityNames(
+                transactions = rawTransactions,
+                holderName = rawMeta.holderName,
+                additionalEntityNames = entityNames,
+                fuzzyThreshold = settings.fuzzySelfMatchThreshold
+            )
+        } else {
+            rawTransactions
+        }
+
+        // Compute pre-enrichment Offline Baseline first for transparent Offline-vs-Online comparison
+        onProgressUpdate(0.70f)
+        onStageUpdate("Computing 100% Offline Deterministic Baseline...")
+        val offlineBaselineReport = UnderwritingAnalyticsEngine.analyze(
+            config = config,
+            metadata = rawMeta,
+            fileAudits = fileAudits,
+            transactions = entityTaggedTransactions,
+            autoSuppressOdNegativeEod = settings.autoSuppressOdNegativeEod,
+            extraBankHolidaysByIso = emptyMap(),
+            onlineEnrichment = OnlineEnrichmentSummary()
+        )
+        val offlineIntel = CreditIntelligenceEngine.evaluate(offlineBaselineReport)
+        val offlineDeep = DeepUnderwritingAnalytics.analyze(offlineBaselineReport)
+
+        // Stage 4: Online Hybrid Boost (RBI IFSC, UPI VPA Handles, Merchant Rules, Multi-batch AI, Deep Credit Synthesis, Bank Holidays)
+        onProgressUpdate(0.80f)
         val enrichment = onlineEnrichmentService.enrichIfOnline(
             isDeviceOnline = isDeviceOnline,
             onlineBoostEnabled = settings.onlineAccuracyBoostEnabled,
             cloudAiAssistEnabled = settings.cloudAiAssistEnabled,
             metadata = rawMeta,
-            transactions = rawCategorizedTxns,
-            recoveredRowsCount = totalRecoveredRows,
+            transactions = entityTaggedTransactions,
+            recoveredRowsCount = recoveredRowsCount,
+            strictOfflineSelected = strictOfflineOverride,
+            config = config,
             onStageUpdate = onStageUpdate
         )
         val consolidatedMeta = enrichment.metadata
         val categorizedTxns = enrichment.transactions
 
         // Stage 5: EOD Resampling, OD Utilization & 10-Point FraudScreeningService
-        onProgressUpdate(0.90f)
-        onStageUpdate("Stage 5/5: Running 10-point FraudScreeningService & exact-date OD analytics...")
-        val report = UnderwritingAnalyticsEngine.analyze(
+        onProgressUpdate(0.92f)
+        onStageUpdate("Stage 5/5: Running 10-point FraudScreeningService & 8-Segment Eligibility...")
+        val preliminaryReport = UnderwritingAnalyticsEngine.analyze(
             config = config,
             metadata = consolidatedMeta,
-            fileAudits = audits,
+            fileAudits = fileAudits,
             transactions = categorizedTxns,
             autoSuppressOdNegativeEod = settings.autoSuppressOdNegativeEod,
             extraBankHolidaysByIso = enrichment.verifiedHolidaysByIso,
             onlineEnrichment = enrichment.summary
         )
+        val finalIntel = CreditIntelligenceEngine.evaluate(preliminaryReport)
+        val finalDeep = DeepUnderwritingAnalytics.analyze(preliminaryReport)
 
-        saveReport(report)
-        onProgressUpdate(1.0f)
-        PipelineExecutionResult(
-            report = report,
+        val offlineHolidayCount = offlineBaselineReport.fraudIndicators.firstOrNull { it.itemNo == 3 }?.triggeredCount ?: 0
+        val onlineHolidayCount = preliminaryReport.fraudIndicators.firstOrNull { it.itemNo == 3 }?.triggeredCount ?: 0
+        val offlineOthersCount = offlineBaselineReport.transactions.count { it.category == "Others" }
+        val onlineOthersCount = preliminaryReport.transactions.count { it.category == "Others" }
+        val offlineIdentifiedParties = offlineBaselineReport.transactions.count {
+            it.partyName.isNotBlank() && !it.partyName.equals("Others", true) && !it.partyName.equals("Counterparty", true)
+        }
+        val onlineIdentifiedParties = preliminaryReport.transactions.count {
+            it.partyName.isNotBlank() && !it.partyName.equals("Others", true) && !it.partyName.equals("Counterparty", true)
+        }
+
+        val enhancements = buildList {
+            if (!enrichment.summary.usedOnlineBoost) {
+                add("Offline-only deterministic audit run (zero external APIs or cloud models invoked)")
+            } else {
+                enrichment.summary.accountIfscInfo?.let { info ->
+                    add("RBI IFSC Verified: ${info.bank} (${info.branch}, ${info.state})")
+                }
+                if (enrichment.summary.resolvedCounterpartyIfscCount > 0) {
+                    add("${enrichment.summary.resolvedCounterpartyIfscCount} counterparty IFSC(s) resolved via RBI directory")
+                }
+                if (enrichment.summary.resolvedUpiHandlesCount > 0) {
+                    add("${enrichment.summary.resolvedUpiHandlesCount} UPI VPA handle(s) mapped to PSP banks")
+                }
+                if (enrichment.summary.merchantKeywordsEnrichedCount > 0) {
+                    add("${enrichment.summary.merchantKeywordsEnrichedCount} merchant / gateway / statutory row(s) enriched")
+                }
+                if (enrichment.summary.aiReclassifiedCount > 0) {
+                    add("${enrichment.summary.aiReclassifiedCount} ambiguous narration(s) refined by Cloud Smart Assist")
+                }
+                if (enrichment.summary.aiRecoveredRowsCount > 0) {
+                    add("${enrichment.summary.aiRecoveredRowsCount} non-standard PDF row(s) recovered via AI")
+                }
+                if (enrichment.summary.verifiedHolidayCount > 0) {
+                    add("${enrichment.summary.verifiedHolidayCount} live national & state bank holidays synced")
+                }
+                if (enrichment.summary.deepCashflowDiagnosis.isNotBlank()) {
+                    add("Deep Cloud Credit Synthesis (${enrichment.summary.deepSectorClassification.ifBlank { "Sector" }})")
+                }
+            }
+        }
+
+        val diff = OfflineVsOnlineDiff(
+            offlineBankName = offlineBaselineReport.metadata.bankName,
+            onlineBankName = preliminaryReport.metadata.bankName,
+            offlineOthersCount = offlineOthersCount,
+            onlineOthersCount = onlineOthersCount,
+            offlineIdentifiedPartiesCount = offlineIdentifiedParties,
+            onlineIdentifiedPartiesCount = onlineIdentifiedParties,
+            offlineSelfTransfersCount = offlineBaselineReport.selfTransfers.size,
+            onlineSelfTransfersCount = preliminaryReport.selfTransfers.size,
+            offlineHolidayFlaggedCount = offlineHolidayCount,
+            onlineHolidayFlaggedCount = onlineHolidayCount,
+            offlineCreditHealthScore = offlineIntel.creditHealthScore,
+            onlineCreditHealthScore = finalIntel.creditHealthScore,
+            offlineNetTrueBto = offlineDeep.internalTransfers.netTrueBusinessCredits,
+            onlineNetTrueBto = finalDeep.internalTransfers.netTrueBusinessCredits,
+            offlinePrimaryEligibility = offlineIntel.primarySegmentEligibility.recommendedAmount,
+            onlinePrimaryEligibility = finalIntel.primarySegmentEligibility.recommendedAmount,
+            enhancementsApplied = enhancements
+        )
+
+        val finalReport = preliminaryReport.copy(
+            onlineEnrichment = enrichment.summary.copy(
+                holidayConflictAlertsCount = onlineHolidayCount,
+                offlineVsOnlineDiff = diff
+            )
+        )
+
+        return PipelineExecutionResult(
+            report = finalReport,
             baseMetadata = consolidatedMeta,
             fullUnfilteredTransactions = categorizedTxns,
             verifiedHolidaysByIso = enrichment.verifiedHolidaysByIso,
-            skippedFailedFiles = skippedFailed
+            skippedFailedFiles = skippedFailed,
+            rawBaseMetadata = rawMeta,
+            rawBaselineTransactions = rawTransactions
         )
     }
 
@@ -281,6 +455,33 @@ class BsaRepository(
             .ifBlank { "Report" }
         val outFile = File(dir, "BSA_YourView_${safeId}_Summary.pdf")
         excelReportGenerator.generatePdfSummaryToFile(report, outFile, camProfile, onProgress)
+    }
+
+    suspend fun exportCsvToUri(
+        report: AnalysisReport,
+        targetUri: Uri,
+        transactionsOverride: List<BankTransaction>? = null
+    ) = withContext(Dispatchers.IO) {
+        val os = context.contentResolver.openOutputStream(targetUri)
+            ?: throw IllegalStateException("Could not open destination CSV file for writing.")
+        os.use { stream ->
+            CsvLedgerExporter.writeToStream(report, stream, transactionsOverride)
+        }
+    }
+
+    suspend fun exportCsvToCacheFile(
+        report: AnalysisReport,
+        transactionsOverride: List<BankTransaction>? = null
+    ): File = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeId = report.config.applicantId
+            .replace(Regex("""[^A-Za-z0-9_-]"""), "_")
+            .ifBlank { "Report" }
+        val outFile = File(dir, "BSA_YourView_${safeId}_Ledger.csv")
+        outFile.outputStream().use { stream ->
+            CsvLedgerExporter.writeToStream(report, stream, transactionsOverride)
+        }
+        outFile
     }
 
     suspend fun generateSampleStatements(): List<StagedPdfFile> = withContext(Dispatchers.IO) {

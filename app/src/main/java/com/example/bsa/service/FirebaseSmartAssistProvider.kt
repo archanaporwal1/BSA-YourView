@@ -34,10 +34,38 @@ data class SmartLayoutRecoveryResult(
     val statusNote: String
 )
 
+data class DeepCreditPromptContext(
+    val holderName: String,
+    val bankName: String,
+    val productType: String,
+    val facilityType: String,
+    val statementPeriod: String,
+    val transactionCount: Int,
+    val totalInflow: Double,
+    val totalOutflow: Double,
+    val internalSelfCredits: Double,
+    val averageBalance: Double,
+    val bounceCount: Int,
+    val monthlyLines: List<String>,
+    val topCounterpartyLines: List<String>,
+    val flaggedIndicatorLines: List<String>,
+    val loanTrackLines: List<String>
+)
+
+data class DeepAiCreditResult(
+    val industrySector: String = "",
+    val cashflowDiagnosis: String = "",
+    val confidenceLevel: String = "",
+    val riskSignals: List<String> = emptyList(),
+    val positiveStrengths: List<String> = emptyList(),
+    val recommendedCovenants: List<String> = emptyList(),
+    val statusNote: String = ""
+)
+
 /**
- * Cloud-assisted statement layout recovery & ambiguous narration classification backed by
- * Firebase AI Logic (gemini-3.8-flash) with strict JSON Schema output, lazy model initialization,
- * 45-second timeout guard, and transparent error reporting. Zero API keys required.
+ * Cloud-assisted statement layout recovery, ambiguous narration classification & complex deep
+ * credit risk synthesis backed by Firebase AI Logic (gemini-3.8-flash) with strict JSON Schema output,
+ * lazy model initialization, timeout guard, and transparent error reporting. Zero API keys required.
  */
 class FirebaseSmartAssistProvider : OnlineSmartAssistProvider {
 
@@ -88,6 +116,19 @@ class FirebaseSmartAssistProvider : OnlineSmartAssistProvider {
         )
     }
 
+    private val deepCreditSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "industrySector" to Schema.string(description = "Inferred borrower occupation or industry sector based on counterparties and narrations"),
+                "cashflowDiagnosis" to Schema.string(description = "Concise 2-sentence institutional underwriting synthesis of cash-flow quality, seasonality, and debt servicing"),
+                "confidenceLevel" to Schema.string(description = "Assessment confidence: High, Moderate, or Caution"),
+                "riskSignals" to Schema.array(items = Schema.string(description = "Specific risk observation grounded in the provided numbers/counterparties")),
+                "positiveStrengths" to Schema.array(items = Schema.string(description = "Specific credit strength grounded in the provided numbers/conduct")),
+                "recommendedCovenants" to Schema.array(items = Schema.string(description = "Actionable PD or sanction condition for the credit officer"))
+            )
+        )
+    }
+
     private val classificationModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
@@ -108,6 +149,78 @@ class FirebaseSmartAssistProvider : OnlineSmartAssistProvider {
                 responseSchema = layoutRecoverySchema
             }
         )
+    }
+
+    private val deepCreditModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                responseMimeType = "application/json"
+                responseSchema = deepCreditSchema
+            }
+        )
+    }
+
+    override suspend fun analyzeDeepCreditProfile(
+        context: DeepCreditPromptContext
+    ): DeepAiCreditResult {
+        if (context.transactionCount <= 0) {
+            return DeepAiCreditResult(statusNote = "Skipped deep assessment (no transactions).")
+        }
+        val prompt = """
+            You are a senior Indian bank & NBFC credit underwriter reviewing an analyzed bank statement.
+            Return an objective, structured JSON credit assessment strictly grounded in the facts below (do NOT invent figures).
+            Holder: ${context.holderName} | Bank: ${context.bankName} | Target Product: ${context.productType} | Facility: ${context.facilityType}
+            Period: ${context.statementPeriod} (${context.transactionCount} txns)
+            Gross Inflow: INR ${"%.0f".format(context.totalInflow)} | Internal/Self Excluded: INR ${"%.0f".format(context.internalSelfCredits)} | Gross Outflow: INR ${"%.0f".format(context.totalOutflow)}
+            Average Balance: INR ${"%.0f".format(context.averageBalance)} | Bounces/Returns: ${context.bounceCount}
+
+            Monthly Trend:
+            ${context.monthlyLines.take(12).joinToString("\n")}
+
+            Top Counterparties / Categories:
+            ${context.topCounterpartyLines.take(10).joinToString("\n")}
+
+            Detected Loans / EMIs:
+            ${context.loanTrackLines.take(8).ifEmpty { listOf("None tracked") }.joinToString("\n")}
+
+            Triggered Forensic/Behavioural Flags:
+            ${context.flaggedIndicatorLines.ifEmpty { listOf("Zero flags triggered") }.joinToString("\n")}
+        """.trimIndent()
+
+        return try {
+            val response = withTimeout(45_000L) {
+                deepCreditModel.generateContent(prompt)
+            }
+            val rawJson = response.text ?: throw IllegalStateException("Empty deep credit response.")
+            val root = JSONObject(rawJson)
+            fun jsonStrArray(key: String, limit: Int): List<String> {
+                val arr = root.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length())
+                    .mapNotNull { idx -> arr.optString(idx, "").trim().takeIf { it.isNotBlank() } }
+                    .take(limit)
+            }
+            DeepAiCreditResult(
+                industrySector = root.optString("industrySector", "").trim(),
+                cashflowDiagnosis = root.optString("cashflowDiagnosis", "").trim(),
+                confidenceLevel = root.optString("confidenceLevel", "Moderate").trim(),
+                riskSignals = jsonStrArray("riskSignals", 4),
+                positiveStrengths = jsonStrArray("positiveStrengths", 4),
+                recommendedCovenants = jsonStrArray("recommendedCovenants", 4),
+                statusNote = "Deep Cloud Credit Synthesis completed."
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Deep credit synthesis timed out", e)
+            DeepAiCreditResult(statusNote = "Deep Cloud Credit Synthesis timed out (45s).")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Deep credit synthesis failed", e)
+            DeepAiCreditResult(
+                statusNote = "Deep Cloud Credit Synthesis unavailable (${e.localizedMessage ?: "network error"})."
+            )
+        }
     }
 
     override suspend fun classifyAmbiguousTransactions(

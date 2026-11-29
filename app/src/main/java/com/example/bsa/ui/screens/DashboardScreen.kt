@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.bsa.engine.CreditIntelligenceEngine
 import com.example.bsa.engine.DeepUnderwritingAnalytics
+import com.example.bsa.engine.FuzzyMatcherAndCategorizer
 import com.example.bsa.engine.PortfolioRiskEngine
+import com.example.bsa.engine.RankOneUnderwritingEngine
 import com.example.bsa.model.*
 import com.example.bsa.ui.BsaUiState
 import com.example.bsa.ui.LedgerQuickFilter
@@ -48,9 +50,14 @@ fun DashboardScreen(
     onShareExcel: () -> Unit,
     onExportPdfSummary: () -> Unit = {},
     onSharePdfSummary: () -> Unit = {},
+    onExportCsv: () -> Unit = {},
+    onShareCsv: () -> Unit = {},
     onOpenExcelConfig: () -> Unit,
     onCopyBrief: () -> Unit,
     onShareBrief: () -> Unit,
+    onCopySanctionNote: () -> Unit = {},
+    onCopyPdSheet: () -> Unit = {},
+    onSharePdSheet: () -> Unit = {},
     onApplyDateFilter: (String?, String?) -> Unit,
     onApplyQuickDatePreset: (Int?) -> Unit,
     onLedgerSearchChange: (String) -> Unit,
@@ -59,6 +66,8 @@ fun DashboardScreen(
     onLedgerSortOptionChange: (LedgerSortOption) -> Unit,
     onOverrideTransactionCategory: (BankTransaction, String) -> Unit,
     onUpdateCamProfile: ((UnderwriterCamProfile) -> UnderwriterCamProfile) -> Unit,
+    onSwitchProcessingMode: (Boolean) -> Unit = {},
+    onEnableCloudAiAssist: () -> Unit = {},
     onGoToAnalyze: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -103,6 +112,9 @@ fun DashboardScreen(
     val creditIntel = remember(report) { CreditIntelligenceEngine.evaluate(report) }
     val deepAnalytics = remember(report) { DeepUnderwritingAnalytics.analyze(report) }
     val portfolioRisk = remember(report, creditIntel) { PortfolioRiskEngine.evaluate(report, creditIntel) }
+    val rankOne = remember(report, creditIntel, deepAnalytics) {
+        RankOneUnderwritingEngine.analyze(report, creditIntel, deepAnalytics)
+    }
     var inspectedTxn by remember { mutableStateOf<BankTransaction?>(null) }
     var activeTooltip by remember { mutableStateOf<MetricTooltipContent?>(null) }
     var simulatorProductType by remember(report.reportId, report.config.productType) {
@@ -129,6 +141,7 @@ fun DashboardScreen(
                 }
                 val matchesQuick = when (uiState.ledgerQuickFilter) {
                     LedgerQuickFilter.ALL -> true
+                    LedgerQuickFilter.EXCLUDE_SELF_SISTER -> !t.isSelfTransfer && !FuzzyMatcherAndCategorizer.isInternalCredit(t)
                     LedgerQuickFilter.HIGH_VALUE -> abs(t.amount) >= 100000.0
                     LedgerQuickFilter.BOUNCES -> t.category == "Reversal" ||
                         t.category == "Bank Charges" ||
@@ -190,14 +203,18 @@ fun DashboardScreen(
                 ) {
                     YvBrandLogoBadge(size = 38.dp, cornerRadius = 9.dp)
                     Column(modifier = Modifier.weight(1f)) {
+                        val headerName = report.config.applicantName.ifBlank { report.metadata.holderName }
                         Text(
-                            text = "${report.config.applicantId} • ${report.metadata.holderName}",
+                            text = "${report.config.applicantId} • $headerName",
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val entityTag = if (report.config.businessType != BusinessType.UNSPECIFIED) {
+                            " • ${report.config.businessType.shortLabel}"
+                        } else ""
                         Text(
-                            text = "${report.metadata.bankName} • ${report.metadata.accountNumber} • ${report.config.facilityType.label}",
+                            text = "${report.metadata.bankName} • ${report.metadata.accountNumber} • ${report.config.facilityType.label}$entityTag",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -261,6 +278,29 @@ fun DashboardScreen(
                                         .testTag("share_pdf_summary_button")
                                 )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                YourViewOutlinedButton(
+                                    text = stringResource(R.string.btn_export_csv),
+                                    icon = Icons.Filled.FileDownload,
+                                    onClick = onExportCsv,
+                                    enabled = !uiState.isExporting,
+                                    modifier = Modifier
+                                        .weight(1.35f)
+                                        .testTag("export_csv_button")
+                                )
+                                YourViewOutlinedButton(
+                                    text = stringResource(R.string.btn_share_csv),
+                                    icon = Icons.Filled.Share,
+                                    onClick = onShareCsv,
+                                    enabled = !uiState.isExporting,
+                                    modifier = Modifier
+                                        .weight(0.65f)
+                                        .testTag("share_csv_button")
+                                )
+                            }
                         }
                     } else {
                         Column(
@@ -303,6 +343,24 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("share_pdf_summary_button")
+                            )
+                            YourViewOutlinedButton(
+                                text = stringResource(R.string.btn_export_csv),
+                                icon = Icons.Filled.FileDownload,
+                                onClick = onExportCsv,
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_csv_button")
+                            )
+                            YourViewOutlinedButton(
+                                text = stringResource(R.string.btn_share_csv),
+                                icon = Icons.Filled.Share,
+                                onClick = onShareCsv,
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("share_csv_button")
                             )
                         }
                     }
@@ -491,10 +549,16 @@ fun DashboardScreen(
                     accentColor = MaterialTheme.colorScheme.error,
                     onInfoClick = { activeTooltip = UnderwritingTooltips.kpiTooltip("debits", report) }
                 )
+                val hasCleanedAbb = report.config.excludeInternalFromAbbAndTxns &&
+                    abs(report.rawAverageMonthlyBalance - report.averageMonthlyBalance) >= 1.0
                 KpiMetricTile(
-                    label = "Avg EOD Balance",
+                    label = if (hasCleanedAbb) "True Avg EOD Bal" else "Avg EOD Balance",
                     value = BsaFormatters.formatCurrency(report.averageMonthlyBalance, useCompact),
-                    subtitle = "${report.monthlyMetrics.size} month(s) • Tap info",
+                    subtitle = if (hasCleanedAbb) {
+                        "Raw ${BsaFormatters.formatCurrency(report.rawAverageMonthlyBalance, useCompact)} • Stripped self/sister"
+                    } else {
+                        "${report.monthlyMetrics.size} month(s) • Tap info"
+                    },
                     accentColor = MaterialTheme.colorScheme.primary,
                     onInfoClick = { activeTooltip = UnderwritingTooltips.kpiTooltip("abb", report) }
                 )
@@ -576,6 +640,14 @@ fun DashboardScreen(
                     )
                 }
                 item {
+                    RankOneForensicPulseCard(
+                        summary = rankOne,
+                        useCompactCurrency = useCompact,
+                        onOpenDeepForensics = { onSelectSubTab(ReportSubTab.DEEP_ANALYTICS) },
+                        onCopyPdSheet = onCopyPdSheet
+                    )
+                }
+                item {
                     CreditIntelligenceCard(
                         report = report,
                         intel = creditIntel,
@@ -611,7 +683,16 @@ fun DashboardScreen(
                         useCompactCurrency = useCompact
                     )
                 }
-                item { OnlineEnrichmentSummaryCard(report.onlineEnrichment) }
+                item {
+                    OnlineEnrichmentSummaryCard(
+                        enrichment = report.onlineEnrichment,
+                        isDeviceOnline = uiState.isDeviceOnline,
+                        cloudAiAssistEnabled = uiState.settings.cloudAiAssistEnabled,
+                        useCompactCurrency = useCompact,
+                        onSwitchProcessingMode = onSwitchProcessingMode,
+                        onEnableCloudAiAssist = onEnableCloudAiAssist
+                    )
+                }
                 item { ForensicAuditAccordionCard(report) }
                 item { MonthlyCashFlowChartCard(report) }
                 items(report.monthlyMetrics, key = { it.monthKey }) { month ->
@@ -629,12 +710,31 @@ fun DashboardScreen(
                         useCompactCurrency = useCompact,
                         onUpdateCam = onUpdateCamProfile,
                         onCopyBrief = onCopyBrief,
-                        onExportExcel = onExportExcel
+                        onExportExcel = onExportExcel,
+                        onCopySanctionNote = onCopySanctionNote
                     )
                 }
             }
 
             ReportSubTab.DEEP_ANALYTICS -> {
+                item {
+                    CashFlowWindowDressingCard(
+                        data = rankOne.cashFlow,
+                        useCompactCurrency = useCompact
+                    )
+                }
+                item {
+                    BenfordAndCircularRadarCard(
+                        data = rankOne.circularAndBenford,
+                        useCompactCurrency = useCompact
+                    )
+                }
+                item {
+                    HiddenCommitmentsBurnCard(
+                        data = rankOne.commitments,
+                        useCompactCurrency = useCompact
+                    )
+                }
                 item {
                     InternalCreditsContraCard(
                         data = deepAnalytics.internalTransfers,
@@ -658,6 +758,20 @@ fun DashboardScreen(
                         concentration = deepAnalytics.concentration,
                         statutory = deepAnalytics.statutory,
                         useCompactCurrency = useCompact
+                    )
+                }
+                item {
+                    EntityAndHolidayAuditCard(
+                        holidayAlerts = rankOne.holidayAlerts,
+                        footprint = rankOne.identifiersFootprint,
+                        useCompactCurrency = useCompact
+                    )
+                }
+                item {
+                    AutoPdQueriesCard(
+                        queries = rankOne.pdQueries,
+                        onCopyPdSheet = onCopyPdSheet,
+                        onSharePdSheet = onSharePdSheet
                     )
                 }
             }
@@ -754,6 +868,30 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            YourViewOutlinedButton(
+                                text = "Save Ledger CSV",
+                                icon = Icons.Filled.FileDownload,
+                                onClick = onExportCsv,
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ledger_save_csv_button")
+                            )
+                            YourViewOutlinedButton(
+                                text = "Share CSV",
+                                icon = Icons.Filled.Share,
+                                onClick = onShareCsv,
+                                enabled = !uiState.isExporting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ledger_share_csv_button")
+                            )
+                        }
                     }
                 }
                 items(filteredTransactions, key = { it.slNo }) { txn ->

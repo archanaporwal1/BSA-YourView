@@ -24,6 +24,7 @@ import com.example.bsa.model.AppSettings
 import com.example.bsa.model.ThemeMode
 import com.example.bsa.ui.components.CloudAiConsentDialog
 import com.example.bsa.ui.components.LedgerCard
+import com.example.bsa.ui.components.OfflineVsOnlineCapabilitiesTable
 import com.example.bsa.ui.components.YourViewDangerButton
 import com.example.bsa.ui.components.YourViewOutlinedButton
 import com.example.bsa.ui.components.YourViewSecondaryButton
@@ -264,6 +265,17 @@ fun SettingsScreen(
                     },
                     testTag = "setting_cloud_ai_assist"
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                Text(
+                    text = "Offline vs Online Hybrid Engine Differences",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(6.dp))
+                OfflineVsOnlineCapabilitiesTable()
             }
 
             // 1d. Google Play Store Updates Card (Compliant Store-Managed Updates)

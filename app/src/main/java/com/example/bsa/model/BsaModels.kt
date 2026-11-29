@@ -6,9 +6,160 @@ import java.util.UUID
 
 enum class ProductType(val displayName: String) {
     AUTO_LOAN("Auto Loan"),
+    PERSONAL_LOAN("Personal Loan"),
     BUSINESS_LOAN("Business Loan"),
     WORKING_CAPITAL("Working Capital"),
-    HOME_LOAN("Home Loan")
+    HOME_LOAN("Home Loan"),
+    LOAN_AGAINST_PROPERTY("Loan Against Property"),
+    EDUCATION_LOAN("Education Loan"),
+    EQUIPMENT_LOAN("Equipment Loan")
+}
+
+/**
+ * Optional Indian legal constitution / entity type for business & non-personal loan underwriting.
+ * Adjusts BTO/FOIR weightings across Business Loan, Working Capital, Home Loan, LAP, Auto,
+ * Education, and Equipment loans — intentionally leaving Personal Loan unaffected.
+ */
+enum class BusinessType(
+    val label: String,
+    val shortLabel: String,
+    val policySummary: String
+) {
+    UNSPECIFIED(
+        label = "Not Specified",
+        shortLabel = "Auto",
+        policySummary = "Standard entity-neutral underwriting matrix"
+    ),
+    PROPRIETARY(
+        label = "Proprietary",
+        shortLabel = "Proprietary",
+        policySummary = "Sole Proprietorship — standard 1.00× BTO & FOIR norms"
+    ),
+    PARTNERSHIP(
+        label = "Partnership",
+        shortLabel = "Partnership",
+        policySummary = "Partnership Firm — +3% to +6% capacity (Partnership Deed & partner KYC)"
+    ),
+    LLP(
+        label = "LLP",
+        shortLabel = "LLP",
+        policySummary = "Limited Liability Partnership — +6% to +12% audited entity comfort"
+    ),
+    PVT_LTD(
+        label = "Pvt Ltd",
+        shortLabel = "Pvt Ltd",
+        policySummary = "Private Limited — +10% to +18% corporate ROC & director remuneration comfort"
+    ),
+    LTD(
+        label = "Ltd",
+        shortLabel = "Ltd",
+        policySummary = "Public Limited — +12% to +22% institutional balance-sheet appetite"
+    ),
+    HUF(
+        label = "HUF",
+        shortLabel = "HUF",
+        policySummary = "Hindu Undivided Family — -5% to -12% conservative Karta/coparcener norm"
+    );
+
+    fun multiplierForSegment(productType: ProductType): Double {
+        if (this == UNSPECIFIED || productType == ProductType.PERSONAL_LOAN) return 1.0
+        return when (this) {
+            UNSPECIFIED -> 1.0
+            PROPRIETARY -> 1.0
+            PARTNERSHIP -> when (productType) {
+                ProductType.BUSINESS_LOAN -> 1.05
+                ProductType.WORKING_CAPITAL -> 1.05
+                ProductType.HOME_LOAN -> 1.04
+                ProductType.LOAN_AGAINST_PROPERTY -> 1.05
+                ProductType.AUTO_LOAN -> 1.05
+                ProductType.EDUCATION_LOAN -> 1.03
+                ProductType.EQUIPMENT_LOAN -> 1.06
+                ProductType.PERSONAL_LOAN -> 1.0
+            }
+            LLP -> when (productType) {
+                ProductType.BUSINESS_LOAN -> 1.10
+                ProductType.WORKING_CAPITAL -> 1.08
+                ProductType.HOME_LOAN -> 1.08
+                ProductType.LOAN_AGAINST_PROPERTY -> 1.10
+                ProductType.AUTO_LOAN -> 1.08
+                ProductType.EDUCATION_LOAN -> 1.06
+                ProductType.EQUIPMENT_LOAN -> 1.12
+                ProductType.PERSONAL_LOAN -> 1.0
+            }
+            PVT_LTD -> when (productType) {
+                ProductType.BUSINESS_LOAN -> 1.15
+                ProductType.WORKING_CAPITAL -> 1.12
+                ProductType.HOME_LOAN -> 1.12
+                ProductType.LOAN_AGAINST_PROPERTY -> 1.15
+                ProductType.AUTO_LOAN -> 1.12
+                ProductType.EDUCATION_LOAN -> 1.10
+                ProductType.EQUIPMENT_LOAN -> 1.18
+                ProductType.PERSONAL_LOAN -> 1.0
+            }
+            LTD -> when (productType) {
+                ProductType.BUSINESS_LOAN -> 1.20
+                ProductType.WORKING_CAPITAL -> 1.18
+                ProductType.HOME_LOAN -> 1.15
+                ProductType.LOAN_AGAINST_PROPERTY -> 1.18
+                ProductType.AUTO_LOAN -> 1.15
+                ProductType.EDUCATION_LOAN -> 1.12
+                ProductType.EQUIPMENT_LOAN -> 1.22
+                ProductType.PERSONAL_LOAN -> 1.0
+            }
+            HUF -> when (productType) {
+                ProductType.BUSINESS_LOAN -> 0.90
+                ProductType.WORKING_CAPITAL -> 0.92
+                ProductType.HOME_LOAN -> 0.90
+                ProductType.LOAN_AGAINST_PROPERTY -> 0.92
+                ProductType.AUTO_LOAN -> 0.92
+                ProductType.EDUCATION_LOAN -> 0.95
+                ProductType.EQUIPMENT_LOAN -> 0.88
+                ProductType.PERSONAL_LOAN -> 1.0
+            }
+        }
+    }
+
+    fun foirBonusPctForSegment(productType: ProductType): Double {
+        if (this == UNSPECIFIED || productType == ProductType.PERSONAL_LOAN || productType == ProductType.WORKING_CAPITAL) {
+            return 0.0
+        }
+        return when (this) {
+            UNSPECIFIED, PROPRIETARY -> 0.0
+            PARTNERSHIP -> when (productType) {
+                ProductType.BUSINESS_LOAN, ProductType.LOAN_AGAINST_PROPERTY, ProductType.EQUIPMENT_LOAN -> 2.0
+                else -> 0.0
+            }
+            LLP -> when (productType) {
+                ProductType.BUSINESS_LOAN, ProductType.HOME_LOAN, ProductType.LOAN_AGAINST_PROPERTY, ProductType.EQUIPMENT_LOAN -> 2.5
+                else -> 0.0
+            }
+            PVT_LTD, LTD -> when (productType) {
+                ProductType.BUSINESS_LOAN, ProductType.HOME_LOAN, ProductType.LOAN_AGAINST_PROPERTY, ProductType.AUTO_LOAN, ProductType.EQUIPMENT_LOAN -> 5.0
+                else -> 2.5
+            }
+            HUF -> -5.0
+        }
+    }
+
+    fun policyNoteFor(productType: ProductType): String? {
+        if (this == UNSPECIFIED || productType == ProductType.PERSONAL_LOAN) return null
+        val mult = multiplierForSegment(productType)
+        val pctDelta = ((mult - 1.0) * 100.0).toInt()
+        val deltaLabel = when {
+            pctDelta > 0 -> "+$pctDelta%"
+            pctDelta < 0 -> "$pctDelta%"
+            else -> "Standard 1.00×"
+        }
+        return when (this) {
+            UNSPECIFIED -> null
+            PROPRIETARY -> "Business Type: Proprietary ($deltaLabel baseline norm; ITR + proprietor KYC required)."
+            PARTNERSHIP -> "Business Type: Partnership ($deltaLabel factor; Partnership Deed & partner KYC required)."
+            LLP -> "Business Type: LLP ($deltaLabel audited entity factor; LLP agreement & designated partner KYC required)."
+            PVT_LTD -> "Business Type: Pvt Ltd ($deltaLabel corporate norm; MOA/AOA, Board Resolution & ROC filings apply)."
+            LTD -> "Business Type: Ltd ($deltaLabel institutional balance-sheet norm; Board Resolution & audited financials apply)."
+            HUF -> "Business Type: HUF ($deltaLabel conservative norm; HUF Deed, Karta authority & coparcener NOC required)."
+        }
+    }
 }
 
 enum class FacilityType(val code: String, val label: String) {
@@ -109,17 +260,47 @@ data class IfscVerificationInfo(
     val upi: Boolean = true
 )
 
+data class OfflineVsOnlineDiff(
+    val offlineBankName: String = "",
+    val onlineBankName: String = "",
+    val offlineOthersCount: Int = 0,
+    val onlineOthersCount: Int = 0,
+    val offlineIdentifiedPartiesCount: Int = 0,
+    val onlineIdentifiedPartiesCount: Int = 0,
+    val offlineSelfTransfersCount: Int = 0,
+    val onlineSelfTransfersCount: Int = 0,
+    val offlineHolidayFlaggedCount: Int = 0,
+    val onlineHolidayFlaggedCount: Int = 0,
+    val offlineCreditHealthScore: Int = 0,
+    val onlineCreditHealthScore: Int = 0,
+    val offlineNetTrueBto: Double = 0.0,
+    val onlineNetTrueBto: Double = 0.0,
+    val offlinePrimaryEligibility: Double = 0.0,
+    val onlinePrimaryEligibility: Double = 0.0,
+    val enhancementsApplied: List<String> = emptyList()
+)
+
 data class OnlineEnrichmentSummary(
     val usedOnlineBoost: Boolean = false,
     val modeLabel: String = "Offline Deterministic Engine",
     val accountIfscInfo: IfscVerificationInfo? = null,
     val resolvedCounterpartyIfscCount: Int = 0,
+    val resolvedUpiHandlesCount: Int = 0,
+    val merchantKeywordsEnrichedCount: Int = 0,
     val enrichedTransactionsCount: Int = 0,
     val aiRecoveredRowsCount: Int = 0,
     val aiReclassifiedCount: Int = 0,
     val verifiedHolidayCount: Int = 0,
+    val holidayConflictAlertsCount: Int = 0,
     val verifiedBranchState: String = "",
-    val cloudAiStatusNote: String = ""
+    val cloudAiStatusNote: String = "",
+    val deepSectorClassification: String = "",
+    val deepCashflowDiagnosis: String = "",
+    val deepConfidenceLevel: String = "",
+    val deepRiskSignals: List<String> = emptyList(),
+    val deepPositiveStrengths: List<String> = emptyList(),
+    val deepRecommendedCovenants: List<String> = emptyList(),
+    val offlineVsOnlineDiff: OfflineVsOnlineDiff? = null
 )
 
 data class AppSettings(
@@ -162,6 +343,10 @@ data class StagedPdfFile(
 data class ApplicantConfig(
     val applicantId: String = "YV-2026-001",
     val sourceName: String = "YourView Credit Desk",
+    val applicantName: String = "",
+    val businessName: String = "",
+    val businessType: BusinessType = BusinessType.UNSPECIFIED,
+    val excludeInternalFromAbbAndTxns: Boolean = true,
     val productType: ProductType = ProductType.WORKING_CAPITAL,
     val facilityType: FacilityType = FacilityType.OD,
     val sanctionedOdLimit: Double = 2500000.0,
@@ -258,7 +443,8 @@ data class MonthlyMetric(
     val chequeBounceAmount: Double = 0.0,
     val chequeBounceCount: Int = 0,
     val emiReturnAmount: Double = 0.0,
-    val emiReturnCount: Int = 0
+    val emiReturnCount: Int = 0,
+    val rawAverageEodBalance: Double = averageEodBalance
 )
 
 data class LoanTrackRow(
@@ -320,6 +506,9 @@ data class AnalysisReport(
     val averageMonthlyBalance: Double
         get() = if (monthlyMetrics.isEmpty()) 0.0 else monthlyMetrics.map { it.averageEodBalance }.average()
 
+    val rawAverageMonthlyBalance: Double
+        get() = if (monthlyMetrics.isEmpty()) 0.0 else monthlyMetrics.map { it.rawAverageEodBalance }.average()
+
     val peakOdUtilizationPct: Double
         get() = monthlyMetrics.maxOfOrNull { it.highestOdUtilizationPct } ?: 0.0
 
@@ -364,6 +553,10 @@ object AnalysisReportSerializer {
         root.put("config", JSONObject().apply {
             put("applicantId", report.config.applicantId)
             put("sourceName", report.config.sourceName)
+            put("applicantName", report.config.applicantName)
+            put("businessName", report.config.businessName)
+            put("businessType", report.config.businessType.name)
+            put("excludeInternalFromAbbAndTxns", report.config.excludeInternalFromAbbAndTxns)
             put("productType", report.config.productType.name)
             put("facilityType", report.config.facilityType.name)
             put("sanctionedOdLimit", report.config.sanctionedOdLimit)
@@ -456,6 +649,7 @@ object AnalysisReportSerializer {
                     put("chequeBounceCount", m.chequeBounceCount)
                     put("emiReturnAmount", m.emiReturnAmount)
                     put("emiReturnCount", m.emiReturnCount)
+                    put("rawAverageEodBalance", m.rawAverageEodBalance)
                 })
             }
         })
@@ -516,12 +710,21 @@ object AnalysisReportSerializer {
             put("usedOnlineBoost", oe.usedOnlineBoost)
             put("modeLabel", oe.modeLabel)
             put("resolvedCounterpartyIfscCount", oe.resolvedCounterpartyIfscCount)
+            put("resolvedUpiHandlesCount", oe.resolvedUpiHandlesCount)
+            put("merchantKeywordsEnrichedCount", oe.merchantKeywordsEnrichedCount)
             put("enrichedTransactionsCount", oe.enrichedTransactionsCount)
             put("aiRecoveredRowsCount", oe.aiRecoveredRowsCount)
             put("aiReclassifiedCount", oe.aiReclassifiedCount)
             put("verifiedHolidayCount", oe.verifiedHolidayCount)
+            put("holidayConflictAlertsCount", oe.holidayConflictAlertsCount)
             put("verifiedBranchState", oe.verifiedBranchState)
             put("cloudAiStatusNote", oe.cloudAiStatusNote)
+            put("deepSectorClassification", oe.deepSectorClassification)
+            put("deepCashflowDiagnosis", oe.deepCashflowDiagnosis)
+            put("deepConfidenceLevel", oe.deepConfidenceLevel)
+            put("deepRiskSignals", JSONArray(oe.deepRiskSignals))
+            put("deepPositiveStrengths", JSONArray(oe.deepPositiveStrengths))
+            put("deepRecommendedCovenants", JSONArray(oe.deepRecommendedCovenants))
             oe.accountIfscInfo?.let { info ->
                 put("accountIfscInfo", JSONObject().apply {
                     put("ifsc", info.ifsc)
@@ -536,6 +739,27 @@ object AnalysisReportSerializer {
                     put("upi", info.upi)
                 })
             }
+            oe.offlineVsOnlineDiff?.let { diff ->
+                put("offlineVsOnlineDiff", JSONObject().apply {
+                    put("offlineBankName", diff.offlineBankName)
+                    put("onlineBankName", diff.onlineBankName)
+                    put("offlineOthersCount", diff.offlineOthersCount)
+                    put("onlineOthersCount", diff.onlineOthersCount)
+                    put("offlineIdentifiedPartiesCount", diff.offlineIdentifiedPartiesCount)
+                    put("onlineIdentifiedPartiesCount", diff.onlineIdentifiedPartiesCount)
+                    put("offlineSelfTransfersCount", diff.offlineSelfTransfersCount)
+                    put("onlineSelfTransfersCount", diff.onlineSelfTransfersCount)
+                    put("offlineHolidayFlaggedCount", diff.offlineHolidayFlaggedCount)
+                    put("onlineHolidayFlaggedCount", diff.onlineHolidayFlaggedCount)
+                    put("offlineCreditHealthScore", diff.offlineCreditHealthScore)
+                    put("onlineCreditHealthScore", diff.onlineCreditHealthScore)
+                    put("offlineNetTrueBto", diff.offlineNetTrueBto)
+                    put("onlineNetTrueBto", diff.onlineNetTrueBto)
+                    put("offlinePrimaryEligibility", diff.offlinePrimaryEligibility)
+                    put("onlinePrimaryEligibility", diff.onlinePrimaryEligibility)
+                    put("enhancementsApplied", JSONArray(diff.enhancementsApplied))
+                })
+            }
         })
 
         return root.toString()
@@ -547,6 +771,12 @@ object AnalysisReportSerializer {
         val config = ApplicantConfig(
             applicantId = cfgObj.optString("applicantId"),
             sourceName = cfgObj.optString("sourceName"),
+            applicantName = cfgObj.optString("applicantName", ""),
+            businessName = cfgObj.optString("businessName", ""),
+            businessType = runCatching {
+                BusinessType.valueOf(cfgObj.optString("businessType", BusinessType.UNSPECIFIED.name))
+            }.getOrDefault(BusinessType.UNSPECIFIED),
+            excludeInternalFromAbbAndTxns = cfgObj.optBoolean("excludeInternalFromAbbAndTxns", true),
             productType = ProductType.valueOf(cfgObj.optString("productType", ProductType.WORKING_CAPITAL.name)),
             facilityType = FacilityType.valueOf(cfgObj.optString("facilityType", FacilityType.NONE.name)),
             sanctionedOdLimit = cfgObj.optDouble("sanctionedOdLimit", 0.0),
@@ -640,7 +870,8 @@ object AnalysisReportSerializer {
                 chequeBounceAmount = m.optDouble("chequeBounceAmount", 0.0),
                 chequeBounceCount = m.optInt("chequeBounceCount", 0),
                 emiReturnAmount = m.optDouble("emiReturnAmount", 0.0),
-                emiReturnCount = m.optInt("emiReturnCount", 0)
+                emiReturnCount = m.optInt("emiReturnCount", 0),
+                rawAverageEodBalance = if (m.has("rawAverageEodBalance")) m.optDouble("rawAverageEodBalance") else m.optDouble("averageEodBalance")
             )
         }
 
@@ -724,17 +955,56 @@ object AnalysisReportSerializer {
                     upi = it.optBoolean("upi", true)
                 )
             }
+            val diffObj = oeObj.optJSONObject("offlineVsOnlineDiff")
+            val diff = diffObj?.let { d ->
+                val enhArr = d.optJSONArray("enhancementsApplied")
+                OfflineVsOnlineDiff(
+                    offlineBankName = d.optString("offlineBankName", ""),
+                    onlineBankName = d.optString("onlineBankName", ""),
+                    offlineOthersCount = d.optInt("offlineOthersCount", 0),
+                    onlineOthersCount = d.optInt("onlineOthersCount", 0),
+                    offlineIdentifiedPartiesCount = d.optInt("offlineIdentifiedPartiesCount", 0),
+                    onlineIdentifiedPartiesCount = d.optInt("onlineIdentifiedPartiesCount", 0),
+                    offlineSelfTransfersCount = d.optInt("offlineSelfTransfersCount", 0),
+                    onlineSelfTransfersCount = d.optInt("onlineSelfTransfersCount", 0),
+                    offlineHolidayFlaggedCount = d.optInt("offlineHolidayFlaggedCount", 0),
+                    onlineHolidayFlaggedCount = d.optInt("onlineHolidayFlaggedCount", 0),
+                    offlineCreditHealthScore = d.optInt("offlineCreditHealthScore", 0),
+                    onlineCreditHealthScore = d.optInt("onlineCreditHealthScore", 0),
+                    offlineNetTrueBto = d.optDouble("offlineNetTrueBto", 0.0),
+                    onlineNetTrueBto = d.optDouble("onlineNetTrueBto", 0.0),
+                    offlinePrimaryEligibility = d.optDouble("offlinePrimaryEligibility", 0.0),
+                    onlinePrimaryEligibility = d.optDouble("onlinePrimaryEligibility", 0.0),
+                    enhancementsApplied = if (enhArr != null) {
+                        (0 until enhArr.length()).map { idx -> enhArr.optString(idx) }.filter { it.isNotBlank() }
+                    } else emptyList()
+                )
+            }
+            fun readStrList(key: String): List<String> {
+                val arr = oeObj.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).map { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
+            }
             OnlineEnrichmentSummary(
                 usedOnlineBoost = oeObj.optBoolean("usedOnlineBoost", false),
                 modeLabel = oeObj.optString("modeLabel", "Offline Deterministic Engine"),
                 accountIfscInfo = ifscInfo,
                 resolvedCounterpartyIfscCount = oeObj.optInt("resolvedCounterpartyIfscCount", 0),
+                resolvedUpiHandlesCount = oeObj.optInt("resolvedUpiHandlesCount", 0),
+                merchantKeywordsEnrichedCount = oeObj.optInt("merchantKeywordsEnrichedCount", 0),
                 enrichedTransactionsCount = oeObj.optInt("enrichedTransactionsCount", 0),
                 aiRecoveredRowsCount = oeObj.optInt("aiRecoveredRowsCount", 0),
                 aiReclassifiedCount = oeObj.optInt("aiReclassifiedCount", 0),
                 verifiedHolidayCount = oeObj.optInt("verifiedHolidayCount", 0),
+                holidayConflictAlertsCount = oeObj.optInt("holidayConflictAlertsCount", 0),
                 verifiedBranchState = oeObj.optString("verifiedBranchState", ""),
-                cloudAiStatusNote = oeObj.optString("cloudAiStatusNote", "")
+                cloudAiStatusNote = oeObj.optString("cloudAiStatusNote", ""),
+                deepSectorClassification = oeObj.optString("deepSectorClassification", ""),
+                deepCashflowDiagnosis = oeObj.optString("deepCashflowDiagnosis", ""),
+                deepConfidenceLevel = oeObj.optString("deepConfidenceLevel", ""),
+                deepRiskSignals = readStrList("deepRiskSignals"),
+                deepPositiveStrengths = readStrList("deepPositiveStrengths"),
+                deepRecommendedCovenants = readStrList("deepRecommendedCovenants"),
+                offlineVsOnlineDiff = diff
             )
         } else {
             OnlineEnrichmentSummary()
@@ -754,7 +1024,9 @@ object AnalysisReportSerializer {
             eodMatrixMonths = eodMatrixMonths,
             eodMatrixByDay = eodMatrixByDay,
             loanTrack = loanTrack,
-            topCredits = transactions.filter { it.amount > 0 }.sortedByDescending { it.amount }.take(50),
+            topCredits = transactions.filter { t ->
+                t.amount > 0 && (!config.excludeInternalFromAbbAndTxns || !com.example.bsa.engine.FuzzyMatcherAndCategorizer.isInternalCredit(t))
+            }.sortedByDescending { it.amount }.take(50),
             topDebits = transactions.filter { it.amount < 0 }.sortedBy { it.amount }.take(50),
             selfTransfers = transactions.filter { it.isSelfTransfer },
             groupedParties = groupedParties,

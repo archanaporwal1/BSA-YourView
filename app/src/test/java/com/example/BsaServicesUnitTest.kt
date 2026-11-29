@@ -635,12 +635,21 @@ class BsaServicesUnitTest {
         )
         val bizIntel = com.example.bsa.engine.CreditIntelligenceEngine.evaluate(bizReport)
         assertEquals(com.example.bsa.engine.BorrowerProfileType.SELF_EMPLOYED_BUSINESS, bizIntel.borrowerProfile)
-        assertEquals(4, bizIntel.segmentEligibilities.size)
+        assertEquals(8, bizIntel.segmentEligibilities.size)
 
         val auto = bizIntel.segmentEligibilities.first { it.productType == ProductType.AUTO_LOAN }
+        val pl = bizIntel.segmentEligibilities.first { it.productType == ProductType.PERSONAL_LOAN }
         val bl = bizIntel.segmentEligibilities.first { it.productType == ProductType.BUSINESS_LOAN }
         val wc = bizIntel.segmentEligibilities.first { it.productType == ProductType.WORKING_CAPITAL }
         val hl = bizIntel.segmentEligibilities.first { it.productType == ProductType.HOME_LOAN }
+        val lap = bizIntel.segmentEligibilities.first { it.productType == ProductType.LOAN_AGAINST_PROPERTY }
+        val edu = bizIntel.segmentEligibilities.first { it.productType == ProductType.EDUCATION_LOAN }
+        val eqp = bizIntel.segmentEligibilities.first { it.productType == ProductType.EQUIPMENT_LOAN }
+
+        assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, pl.status)
+        assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, lap.status)
+        assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, edu.status)
+        assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, eqp.status)
 
         assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, auto.status)
         assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, bl.status)
@@ -832,9 +841,9 @@ class BsaServicesUnitTest {
         )
         assertTrue("Expected DSCR > 1.8x, got ${camEval.dscrRatio}", (camEval.dscrRatio ?: 0.0) > 1.8)
 
-        // Executive brief with CAM profile includes 4-segment matrix & 360 CAM lines
+        // Executive brief with CAM profile includes 8-segment matrix & 360 CAM lines
         val brief = com.example.bsa.engine.CreditIntelligenceEngine.buildExecutiveBriefText(report, intel, camProfile)
-        assertTrue(brief.contains("4-SEGMENT LOAN ELIGIBILITY MATRIX"))
+        assertTrue(brief.contains("8-SEGMENT LOAN ELIGIBILITY MATRIX"))
         assertTrue(brief.contains("BEYOND-BSA UNDERWRITER 360"))
         assertTrue(brief.contains("CIBIL"))
         assertTrue(brief.contains("Collateral LTV"))
@@ -857,7 +866,7 @@ class BsaServicesUnitTest {
         }
 
         // Verify Tab 12..18 rich content & live Excel formulas
-        assertTrue((entries["xl/worksheets/sheet12.xml"] ?: "").contains("4-SEGMENT LOAN ELIGIBILITY ENGINE"))
+        assertTrue((entries["xl/worksheets/sheet12.xml"] ?: "").contains("8-SEGMENT LOAN ELIGIBILITY ENGINE"))
         assertTrue((entries["xl/worksheets/sheet13.xml"] ?: "").contains("INTERNAL CREDITS, TRUE BTO"))
         assertTrue((entries["xl/worksheets/sheet14.xml"] ?: "").contains("BOUNCES, RETURNS"))
         assertTrue((entries["xl/worksheets/sheet15.xml"] ?: "").contains("<f>SUM("))
@@ -888,16 +897,24 @@ class BsaServicesUnitTest {
         assertEquals(10_800_000.0, cleanResult.adjustedTotalInflow, 0.01)
         assertEquals(21_600_000.0, cleanResult.annualizedTurnover, 0.01)
         assertEquals(0, cleanResult.riskHaircutPct)
-        assertEquals(4, cleanResult.segments.size)
+        assertEquals(8, cleanResult.segments.size)
 
         val autoClean = cleanResult.segmentFor(ProductType.AUTO_LOAN)!!
+        val plClean = cleanResult.segmentFor(ProductType.PERSONAL_LOAN)!!
         val bizClean = cleanResult.segmentFor(ProductType.BUSINESS_LOAN)!!
         val wcClean = cleanResult.segmentFor(ProductType.WORKING_CAPITAL)!!
         val homeClean = cleanResult.segmentFor(ProductType.HOME_LOAN)!!
+        val lapClean = cleanResult.segmentFor(ProductType.LOAN_AGAINST_PROPERTY)!!
+        val eduClean = cleanResult.segmentFor(ProductType.EDUCATION_LOAN)!!
+        val eqpClean = cleanResult.segmentFor(ProductType.EQUIPMENT_LOAN)!!
         assertTrue(autoClean.recommendedAmount > 0.0)
+        assertTrue(plClean.recommendedAmount > 0.0)
         assertTrue(bizClean.recommendedAmount > 0.0)
         assertTrue(wcClean.recommendedAmount > 0.0)
         assertTrue(homeClean.recommendedAmount > 0.0)
+        assertTrue(lapClean.recommendedAmount > 0.0)
+        assertTrue(eduClean.recommendedAmount > 0.0)
+        assertTrue(eqpClean.recommendedAmount > 0.0)
         assertTrue(wcClean.isRevolvingFacility)
 
         // Applying Cheque Bounces, EMI Returns, and high OD Utilization must reduce eligibility
@@ -1061,8 +1078,9 @@ class BsaServicesUnitTest {
             assertTrue(extracted.contains("YV-PDF-SUM-01"))
             assertTrue(extracted.contains("10-POINT RISK SCORE"))
             assertTrue(extracted.contains("CREDIT HEALTH SCORE"))
-            assertTrue(extracted.contains("4-SEGMENT LOAN ELIGIBILITY MATRIX"))
+            assertTrue(extracted.contains("8-SEGMENT LOAN ELIGIBILITY MATRIX"))
             assertTrue(extracted.contains("Auto Loan"))
+            assertTrue(extracted.contains("Personal Loan"))
             assertTrue(extracted.contains("Business Loan"))
             assertTrue(extracted.contains("Working Capital"))
             assertTrue(extracted.contains("Home Loan"))
@@ -1148,6 +1166,584 @@ class BsaServicesUnitTest {
         assertEquals("Equitas Small Finance Bank", registry.inferBankFromFilename("ESFB0001122_stmt.pdf"))
         assertEquals("India Post Payments Bank", registry.inferBankFromFilename("IPPB_statement_Q2.pdf"))
         assertEquals("Kerala Gramin Bank", registry.inferBankFromFilename("KLGB_passbook.pdf"))
+    }
+
+    @Test
+    fun rankOneUnderwritingEngineDetectsWindowDressingCircularTradingBenfordCommitmentsAndCaseComparison() = runBlocking {
+        val txns = mutableListOf<BankTransaction>()
+        var sl = 1
+        // Month 1 (July 2026): low core operating balance (~35,000), huge window-dressing spike on Jul 30 (6,50,000),
+        // drained immediately on Aug 02, plus same-party circular round-trip with Omega Traders (2,00,000),
+        // plus undisclosed recurring Chit/NBFC debit of 22,500 on Day 7 of Jul and Aug.
+        txns.add(BankTransaction(sl++, "2026-07-04", "04-Jul-26", "", "NEFT/CR/CLIENT ONE", 120_000.0, "Transfer from Client One", "Client One", 145_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-07-07", "07-Jul-26", "", "ACH/DR/SHREE CHITFUND NBFC", -22_500.0, "Transfer to Shree Chitfund", "Shree Chitfund NBFC", 35_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-07-12", "12-Jul-26", "", "UPI/DR/OFFICE RENT LANDLORD", -30_000.0, "Rent", "Landlord Ramesh", 5_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-07-15", "15-Jul-26", "", "NEFT/CR/OMEGA TRADERS", 200_000.0, "Transfer from Omega Traders", "Omega Traders", 205_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-07-17", "17-Jul-26", "", "RTGS/DR/OMEGA TRADERS", -198_000.0, "Transfer to Omega Traders", "Omega Traders", 7_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-07-30", "30-Jul-26", "", "RTGS/CR/ACCOMMODATION ENTRY", 650_000.0, "Transfer from Accommodation", "Accommodation", 657_000.0, false, false, "stmt.pdf"))
+
+        // Month 2 (August 2026): immediate drain on Aug 02, plus repeating undisclosed NBFC & rent debits + clean business inflow
+        txns.add(BankTransaction(sl++, "2026-08-02", "02-Aug-26", "", "RTGS/DR/ACCOMMODATION EXIT", -610_000.0, "Transfer to Accommodation Exit", "Accommodation Exit", 47_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-08-07", "07-Aug-26", "", "ACH/DR/SHREE CHITFUND NBFC", -22_500.0, "Transfer to Shree Chitfund", "Shree Chitfund NBFC", 24_500.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-08-12", "12-Aug-26", "", "UPI/DR/OFFICE RENT LANDLORD", -30_000.0, "Rent", "Landlord Ramesh", 18_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-08-18", "18-Aug-26", "", "NEFT/CR/RELIABLE BUYER", 480_000.0, "Transfer from Reliable Buyer", "Reliable Buyer", 498_000.0, false, false, "stmt.pdf"))
+        txns.add(BankTransaction(sl++, "2026-08-19", "19-Aug-26", "", "NEFT/DR/RAPID SUPPLIER EXIT", -450_000.0, "Transfer to Rapid Supplier", "Rapid Supplier", 48_000.0, false, false, "stmt.pdf"))
+
+        // Add additional non-trivial transactions so Benford sample >= 25
+        for (k in 1..16) {
+            val day = (k % 20) + 5
+            val dayStr = String.format(java.util.Locale.ROOT, "%02d", day)
+            txns.add(
+                BankTransaction(
+                    slNo = sl++,
+                    dateIso = "2026-08-$dayStr",
+                    displayDate = "$dayStr-Aug-26",
+                    chequeNo = "",
+                    description = "UPI/CR/RETAIL SALE $k",
+                    amount = 11_000.0 + k * 750.0,
+                    category = "Transfer from Retail",
+                    partyName = "Retail Buyer $k",
+                    balance = 55_000.0 + k * 500.0,
+                    isSelfTransfer = false,
+                    hasBalanceMismatch = false,
+                    sourceFile = "stmt.pdf"
+                )
+            )
+        }
+
+        val stressedReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(applicantId = "YV-RANK1-A", productType = ProductType.BUSINESS_LOAN, facilityType = FacilityType.NONE),
+            metadata = AccountMetadata("HDFC Bank", "APEX TRADERS", "Mumbai", "502000991122", "HDFC0000123", "Jul-26 to Aug-26"),
+            fileAudits = listOf(FileForensicAudit("stmt.pdf", "HDFC Bank", "502000991122", "Jul-26 to Aug-26", 2, 1200, "HDFC", "HDFC", 1, ForensicStatus.VERIFIED, listOf("Verified"))),
+            transactions = txns
+        )
+
+        val summary = com.example.bsa.engine.RankOneUnderwritingEngine.analyze(stressedReport)
+
+        // 1. Window-dressing / spike-drain & stress days
+        assertTrue("Expected month-end spike or window-dressing skew, verdict=${summary.cashFlow.windowDressingVerdict}",
+            summary.cashFlow.monthEndSpikeDetected || summary.cashFlow.windowDressingRatio >= 1.25)
+        assertTrue("Expected positive daily EOD series", summary.cashFlow.dailyEodSeries.size >= 10)
+        assertTrue("Expected low-cushion stress days > 0", summary.cashFlow.lowCushionStressDays > 0)
+
+        // 2. Same-party circular round-trip & 48h pass-through & Benford
+        assertTrue("Expected Omega Traders circular round-trip detected",
+            summary.circularAndBenford.roundTripPairs.any { it.counterparty.contains("Omega Traders", ignoreCase = true) })
+        assertTrue("Expected >= 1 rapid pass-through >= 90%", summary.circularAndBenford.passThroughEvents.isNotEmpty())
+        assertTrue("Expected Benford sample >= 25", summary.circularAndBenford.benfordSampleSize >= 25)
+        assertEquals(9, summary.circularAndBenford.benfordDigits.size)
+
+        // 3. Undisclosed recurring obligations (Shree Chitfund 22.5k + Rent 30k)
+        assertTrue("Expected undisclosed loan/chit commitment >= 20,000", summary.commitments.undisclosedLoanLikeMonthly >= 20_000.0)
+        assertTrue("Expected fixed operating burn >= 25,000", summary.commitments.fixedOperatingMonthly >= 25_000.0)
+
+        // 4. Priority PD queries & copyable sheet
+        assertTrue("Expected HIGH priority PD queries", summary.pdQueries.any { it.priority == com.example.bsa.engine.PdQueryPriority.HIGH })
+        val pdSheet = com.example.bsa.engine.RankOneUnderwritingEngine.buildPdQuerySheetText(stressedReport, summary)
+        assertTrue(pdSheet.contains("CREDIT OFFICER PD QUERY"))
+        assertTrue(pdSheet.contains("YV-RANK1-A"))
+
+        // 5. Case Comparison Engine against a cleaner Case B
+        val cleanReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(applicantId = "YV-RANK1-B", productType = ProductType.BUSINESS_LOAN, facilityType = FacilityType.NONE),
+            metadata = AccountMetadata("ICICI Bank", "PRIME EXPORTS", "Pune", "000805009911", "ICIC0000008", "Aug-26"),
+            fileAudits = emptyList(),
+            transactions = listOf(
+                BankTransaction(1, "2026-08-05", "05-Aug-26", "", "NEFT/CR/GLOBAL CORP", 1_500_000.0, "Transfer from Global Corp", "Global Corp", 1_650_000.0, false, false, "clean.pdf"),
+                BankTransaction(2, "2026-08-18", "18-Aug-26", "", "RTGS/CR/EURO IMPORTS", 1_200_000.0, "Transfer from Euro Imports", "Euro Imports", 2_850_000.0, false, false, "clean.pdf")
+            )
+        )
+        val comparison = com.example.bsa.engine.CaseComparisonEngine.compare(stressedReport, cleanReport)
+        assertTrue("Expected Case B to have higher score than Case A", comparison.scoreDelta > 0)
+        assertTrue(comparison.metrics.size >= 8)
+
+        // 6. Excel workbook still has exact 18 tabs and contains Rank-1 sections in Tab 1 & Tab 18
+        assertEquals(18, ExcelReportGenerator.WORKBOOK_TABS.size)
+        val xlsxBytes = excelGenerator.generateToBytes(stressedReport)
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(xlsxBytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                entries[e.name] = zis.readBytes().toString(Charsets.UTF_8)
+                e = zis.nextEntry
+            }
+        }
+        assertTrue((entries["xl/worksheets/sheet1.xml"] ?: "").contains("RANK-1 CASH FLOW"))
+        assertTrue((entries["xl/worksheets/sheet18.xml"] ?: "").contains("AUTO-GENERATED CREDIT OFFICER PD QUERIES"))
+    }
+
+    @Test
+    fun financialToolkitCsvExporterHolidayAlertsAndSanctionNoteWorkEndToEnd() {
+        val toolkit = com.example.bsa.engine.FinancialToolkitEngine
+
+        // 1. Amortization & Prepayment Optimizer
+        val amort = toolkit.computeAmortization(
+            principal = 2_400_000.0,
+            annualRatePct = 10.5,
+            tenureMonths = 60,
+            extraMonthlyPrepayment = 10_000.0,
+            annualLumpSumPrepayment = 50_000.0
+        )
+        assertTrue("Expected positive monthly EMI", amort.baseMonthlyEmi > 50_000.0)
+        assertTrue("Expected months saved > 10", amort.monthsSaved > 10)
+        assertTrue("Expected interest saved > 1,00,000", amort.interestSaved > 100_000.0)
+        assertTrue(toolkit.buildAmortizationScheduleText(amort).contains("LOAN AMORTIZATION"))
+
+        // 2. Balance Transfer + Top-Up
+        val bt = toolkit.analyzeBalanceTransfer(
+            outstandingPrincipal = 2_000_000.0,
+            currentRatePct = 13.0,
+            remainingMonths = 48,
+            newRatePct = 9.25,
+            topUpAmount = 400_000.0,
+            processingFeePct = 0.5
+        )
+        assertTrue("Expected lower new base EMI", bt.newBaseMonthlyEmi < bt.currentMonthlyEmi)
+        assertTrue("Expected positive net savings", bt.netInterestSavingsAfterFee > 50_000.0)
+        assertTrue(bt.recommendation.contains("Recommended BT"))
+
+        // 3. Working Capital MPBF (Nayak 20% & Tandon II)
+        val mpbf = toolkit.computeWorkingCapitalMpbf(
+            annualTurnover = 20_000_000.0,
+            inventoryStock = 3_000_000.0,
+            receivablesDebtors = 2_500_000.0,
+            otherCurrentAssets = 500_000.0,
+            tradeCreditors = 1_200_000.0,
+            otherCurrentLiabilities = 300_000.0
+        )
+        assertEquals(4_000_000.0, mpbf.nayakEligibleBankLimit, 0.01) // 20% of 2Cr
+        assertEquals(3_000_000.0, mpbf.tandonMethod2MaxLimit, 0.01) // 0.75 * 60L - 15L
+        assertEquals(3_000_000.0, mpbf.recommendedLimit, 0.01)
+        assertEquals(4.0, mpbf.currentRatio, 0.01)
+
+        // 4. GSTIN Mod-36 checksum, PAN entity, IFSC 135+ bank lookup, GST split
+        val validGstin = toolkit.validateGstin("27AABCU9603R1ZN")
+        assertTrue(validGstin.isValidFormat)
+        assertTrue(validGstin.isChecksumValid)
+        assertEquals("Maharashtra", validGstin.stateName)
+        assertEquals("Company (Pvt Ltd / Ltd)", validGstin.panEntityType)
+
+        val badChecksumGstin = toolkit.validateGstin("27AABCU9603R1ZM")
+        assertTrue(badChecksumGstin.isValidFormat)
+        assertFalse(badChecksumGstin.isChecksumValid)
+
+        val pan = toolkit.validatePan("ABCPK1234L")
+        assertTrue(pan.isValid)
+        assertEquals("Individual / Proprietor", pan.holderTypeName)
+
+        val ifsc = toolkit.validateIfsc("SRCB0000142")
+        assertTrue(ifsc.isValid)
+        assertEquals("Saraswat Co-operative Bank", ifsc.resolvedBankName)
+
+        val gstInc = toolkit.computeGstBreakdown(118_000.0, 18.0, isInclusive = true)
+        assertEquals(100_000.0, gstInc.taxableValue, 0.01)
+        assertEquals(9_000.0, gstInc.cgstAmount, 0.01)
+        assertEquals(9_000.0, gstInc.sgstAmount, 0.01)
+
+        // 5. Weekend/Holiday branch entry detector + entity scan + CSV export + Sanction Note
+        val txns = listOf(
+            // Sunday 2026-08-02 branch cash deposit -> MUST flag
+            BankTransaction(1, "2026-08-02", "02-Aug-26", "", "BY CASH BRANCH DEP 27AABCU9603R1ZN", 125_000.0, "Cash Deposit", "Self", 225_000.0, false, false, "stmt.pdf"),
+            // Sunday 2026-08-02 ATM withdrawal -> must NOT flag (24x7 ATM)
+            BankTransaction(2, "2026-08-02", "02-Aug-26", "", "ATM WDL CASH 0041", -30_000.0, "Cash Withdrawal", "Self", 195_000.0, false, false, "stmt.pdf"),
+            // Independence Day 2026-08-15 cheque clearing -> MUST flag
+            BankTransaction(3, "2026-08-15", "15-Aug-26", "102938", "CLG CHQ DEP vendor@okhdfcbank =SUM(A1)", 85_000.0, "Transfer from Client", "Vendor A", 280_000.0, false, false, "stmt.pdf"),
+            // Weekday NEFT with PAN & counterparty IFSC
+            BankTransaction(4, "2026-08-18", "18-Aug-26", "", "NEFT/CR/BETA/IFSC ESFB0001122/ABCPK1234L", 400_000.0, "Transfer from Beta", "Beta Corp", 680_000.0, false, false, "stmt.pdf")
+        )
+        val report = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(applicantId = "YV-TOOL-01", productType = ProductType.WORKING_CAPITAL, facilityType = FacilityType.NONE),
+            metadata = AccountMetadata("HDFC Bank", "SHARMA TRADERS", "Pune", "502000119988", "HDFC0000123", "Aug-26"),
+            fileAudits = emptyList(),
+            transactions = txns
+        )
+
+        val intel = com.example.bsa.engine.CreditIntelligenceEngine.evaluate(report)
+        val deep = com.example.bsa.engine.DeepUnderwritingAnalytics.analyze(report)
+        val summary = com.example.bsa.engine.RankOneUnderwritingEngine.analyze(report, intel, deep)
+
+        assertEquals("Expected 2 branch holiday alerts (Sunday + Aug 15)", 2, summary.holidayAlerts.size)
+        assertTrue(summary.identifiersFootprint.detectedGstins.any { it.input == "27AABCU9603R1ZN" && it.isChecksumValid })
+        assertTrue(summary.identifiersFootprint.detectedPans.any { it.input == "ABCPK1234L" })
+        assertTrue(summary.identifiersFootprint.detectedIfscs.any { it.input == "ESFB0001122" })
+        assertTrue(summary.identifiersFootprint.uniqueUpiHandles.contains("vendor@okhdfcbank"))
+
+        val csv = com.example.bsa.service.CsvLedgerExporter.buildCsvString(report)
+        assertTrue("CSV must start with UTF-8 BOM", csv.startsWith("\uFEFFSl. No.,Date (ISO)"))
+        assertTrue("CSV must contain summary applicant", csv.contains("YV-TOOL-01"))
+        val formulaCheckReport = report.copy(
+            transactions = listOf(txns[0].copy(description = "=HYPERLINK(\"http://bad\")"))
+        )
+        val safeCsv = com.example.bsa.service.CsvLedgerExporter.buildCsvString(formulaCheckReport)
+        assertTrue("CSV must neutralize leading = formula injection", safeCsv.contains("'=HYPERLINK"))
+
+        val sanctionNote = com.example.bsa.engine.RankOneUnderwritingEngine.buildSanctionNoteText(
+            report = report,
+            intel = intel,
+            deep = deep,
+            summary = summary,
+            camProfile = UnderwriterCamProfile.defaultForReport(intel)
+        )
+        assertTrue(sanctionNote.contains("CREDIT APPRAISAL & SANCTION RECOMMENDATION NOTE"))
+        assertTrue(sanctionNote.contains("YV-TOOL-01"))
+    }
+
+    @Test
+    fun personalLoanAndExpandedSegmentsComputeDistinctNormsAndOnlineDiffRoundTripsCleanly() = runBlocking {
+        // 1. Salaried applicant verifying Personal Loan + Education + LAP + Equipment segment norms
+        val verifiedAudit = listOf(
+            FileForensicAudit("sal_stmt.pdf", "HDFC Bank", "50100112233", "Aug-26", 1, 1600, "HDFC Engine", "HDFC", 1, ForensicStatus.VERIFIED, listOf("Verified"))
+        )
+        val salTxns = listOf(
+            BankTransaction(1, "2026-08-01", "01-Aug-26", "", "NEFT/TATA CONSULTANCY SALARY", 150_000.0, "Salary / Payroll", "TCS", 220_000.0, false, false, "sal_stmt.pdf"),
+            BankTransaction(2, "2026-08-06", "06-Aug-26", "", "ACH/ICICI EMI", -18_000.0, "Loan", "ICICI Bank", 202_000.0, false, false, "sal_stmt.pdf"),
+            BankTransaction(3, "2026-08-18", "18-Aug-26", "", "UPI/AMAZON PAY", -12_000.0, "Others", "Amazon", 190_000.0, false, false, "sal_stmt.pdf")
+        )
+        val salReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(applicantId = "YV-PL-01", productType = ProductType.PERSONAL_LOAN, facilityType = FacilityType.NONE),
+            metadata = AccountMetadata("HDFC Bank", "ROHAN VERMA", "Pune", "50100112233", "HDFC0000123", "Aug-26"),
+            fileAudits = verifiedAudit,
+            transactions = salTxns
+        )
+        val salIntel = com.example.bsa.engine.CreditIntelligenceEngine.evaluate(salReport)
+        val pl = salIntel.segmentEligibilities.first { it.productType == ProductType.PERSONAL_LOAN }
+        assertEquals(ProductType.PERSONAL_LOAN, salIntel.primarySegmentEligibility.productType)
+        assertEquals(com.example.bsa.engine.EligibilityStatus.ELIGIBLE, pl.status)
+        assertEquals(12.25, pl.benchmarkRatePct, 0.01)
+        assertEquals(60, pl.benchmarkTenureMonths)
+        assertTrue("Expected Salaried Personal Loan >= 5,00,000, got ${pl.recommendedAmount}", pl.recommendedAmount >= 500_000.0)
+
+        // 2. Online Hybrid Complex Engine vs Strict Offline Override + UPI VPA + Merchant Rules + Deep Synthesis + Diff Serialization
+        val fakeHttp = com.example.bsa.service.HttpTextFetcher { url ->
+            when {
+                url.endsWith("/HDFC0000123") ->
+                    """{"IFSC":"HDFC0000123","BANK":"HDFC Bank","BRANCH":"KOTHRUD PUNE","CITY":"PUNE","STATE":"MAHARASHTRA","MICR":"411240005","RTGS":true,"NEFT":true,"IMPS":true,"UPI":true}"""
+                url.contains("/PublicHolidays/2026/IN") ->
+                    """[{"date":"2026-08-15","localName":"Independence Day","name":"Independence Day"}]"""
+                else -> null
+            }
+        }
+        val fakeSmartAssist = object : com.example.bsa.service.OnlineSmartAssistProvider {
+            override val isAvailable: Boolean = true
+            override val statusNotice: String = "Active Cloud Hybrid Assist"
+            override suspend fun classifyAmbiguousTransactions(
+                holderName: String,
+                ambiguousTxns: List<BankTransaction>
+            ): com.example.bsa.service.SmartClassificationOutcome {
+                val patches = ambiguousTxns.associate { t ->
+                    t.slNo to com.example.bsa.service.SmartClassificationPatch(
+                        slNo = t.slNo,
+                        category = "Business Receipt",
+                        partyName = "AI Verified Client",
+                        isSelfTransfer = false
+                    )
+                }
+                return com.example.bsa.service.SmartClassificationOutcome(patches, "AI refined ${patches.size}")
+            }
+
+            override suspend fun recoverStatementLayout(
+                fileName: String,
+                rawPdfText: String,
+                facilityType: FacilityType
+            ): com.example.bsa.service.SmartLayoutRecoveryResult =
+                com.example.bsa.service.SmartLayoutRecoveryResult(null, emptyList(), "Not needed")
+
+            override suspend fun analyzeDeepCreditProfile(
+                context: com.example.bsa.service.DeepCreditPromptContext
+            ): com.example.bsa.service.DeepAiCreditResult {
+                return com.example.bsa.service.DeepAiCreditResult(
+                    industrySector = "B2B SaaS & Digital Commerce",
+                    cashflowDiagnosis = "Strong digital collections via Razorpay & GST compliance with healthy surplus.",
+                    confidenceLevel = "High",
+                    riskSignals = listOf("Top 2 buyer concentration 58%"),
+                    positiveStrengths = listOf("Clean GST/TDS payment cadence", "Zero cheque bounces"),
+                    recommendedCovenants = listOf("Quarterly GST 3B reconciliation"),
+                    statusNote = "Deep synthesis active"
+                )
+            }
+        }
+
+        val service = com.example.bsa.service.OnlineEnrichmentService(
+            httpFetcher = fakeHttp,
+            smartAssistProvider = fakeSmartAssist
+        )
+        val rawMeta = AccountMetadata("Unknown Bank", "ARJUN TECH SOLUTIONS", "", "502000991122", "HDFC0000123", "Aug-26")
+        val rawTxns = listOf(
+            BankTransaction(1, "2026-08-04", "04-Aug-26", "", "UPI/CR/client1@okhdfcbank", 85_000.0, "Others", "Others", 185_000.0, false, false, "stmt.pdf"),
+            BankTransaction(2, "2026-08-07", "07-Aug-26", "", "NEFT/RAZORPAY PAYOUT SETL", 210_000.0, "Others", "Others", 395_000.0, false, false, "stmt.pdf"),
+            BankTransaction(3, "2026-08-12", "12-Aug-26", "", "RTGS/GSTN TAX CHALLAN", -42_000.0, "Others", "Others", 353_000.0, false, false, "stmt.pdf"),
+            BankTransaction(4, "2026-08-20", "20-Aug-26", "", "IMPS/MISC ENTRY ABC", 60_000.0, "Others", "Others", 413_000.0, false, false, "stmt.pdf")
+        )
+
+        // Strict Offline Override MUST disable online even when isDeviceOnline = true
+        val strictOfflineOutcome = service.enrichIfOnline(
+            isDeviceOnline = true,
+            onlineBoostEnabled = true,
+            cloudAiAssistEnabled = true,
+            metadata = rawMeta,
+            transactions = rawTxns,
+            strictOfflineSelected = true
+        )
+        assertFalse(strictOfflineOutcome.summary.usedOnlineBoost)
+        assertEquals("Unknown Bank", strictOfflineOutcome.metadata.bankName)
+        assertEquals(0, strictOfflineOutcome.summary.resolvedUpiHandlesCount)
+        assertEquals(0, strictOfflineOutcome.summary.merchantKeywordsEnrichedCount)
+
+        // Online Hybrid Complex Mode enriches UPI handle, Merchant/Gateway, Statutory GST, AI ambiguous txn & Deep Credit Synthesis
+        val onlineOutcome = service.enrichIfOnline(
+            isDeviceOnline = true,
+            onlineBoostEnabled = true,
+            cloudAiAssistEnabled = true,
+            metadata = rawMeta,
+            transactions = rawTxns,
+            strictOfflineSelected = false,
+            config = ApplicantConfig(applicantId = "YV-ONL-DEEP", productType = ProductType.BUSINESS_LOAN)
+        )
+        assertTrue(onlineOutcome.summary.usedOnlineBoost)
+        assertEquals("HDFC Bank", onlineOutcome.metadata.bankName)
+        assertTrue(onlineOutcome.summary.resolvedUpiHandlesCount >= 1)
+        assertTrue(onlineOutcome.summary.merchantKeywordsEnrichedCount >= 2)
+        assertEquals("B2B SaaS & Digital Commerce", onlineOutcome.summary.deepSectorClassification)
+        assertEquals("High", onlineOutcome.summary.deepConfidenceLevel)
+        assertTrue(onlineOutcome.summary.deepRiskSignals.isNotEmpty())
+        assertTrue(onlineOutcome.summary.deepPositiveStrengths.isNotEmpty())
+        assertTrue(onlineOutcome.summary.deepRecommendedCovenants.isNotEmpty())
+
+        // Verify OfflineVsOnlineDiff + Deep Synthesis round-trip via AnalysisReportSerializer
+        val diff = com.example.bsa.model.OfflineVsOnlineDiff(
+            offlineBankName = "Unknown Bank",
+            onlineBankName = "HDFC Bank",
+            offlineOthersCount = 4,
+            onlineOthersCount = 0,
+            offlineIdentifiedPartiesCount = 0,
+            onlineIdentifiedPartiesCount = 4,
+            offlineSelfTransfersCount = 0,
+            onlineSelfTransfersCount = 0,
+            offlineHolidayFlaggedCount = 0,
+            onlineHolidayFlaggedCount = 1,
+            offlineCreditHealthScore = 68,
+            onlineCreditHealthScore = 82,
+            offlineNetTrueBto = 295_000.0,
+            onlineNetTrueBto = 355_000.0,
+            offlinePrimaryEligibility = 450_000.0,
+            onlinePrimaryEligibility = 620_000.0,
+            enhancementsApplied = listOf("UPI VPA resolved", "Deep Credit Synthesis")
+        )
+        val enrichedReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(applicantId = "YV-ONL-DEEP", productType = ProductType.BUSINESS_LOAN),
+            metadata = onlineOutcome.metadata,
+            fileAudits = verifiedAudit,
+            transactions = onlineOutcome.transactions,
+            extraBankHolidaysByIso = onlineOutcome.verifiedHolidaysByIso,
+            onlineEnrichment = onlineOutcome.summary.copy(
+                holidayConflictAlertsCount = 1,
+                offlineVsOnlineDiff = diff
+            )
+        )
+        val roundTripped = AnalysisReportSerializer.fromJson(AnalysisReportSerializer.toJson(enrichedReport))
+        assertEquals(onlineOutcome.summary.resolvedUpiHandlesCount, roundTripped.onlineEnrichment.resolvedUpiHandlesCount)
+        assertEquals(onlineOutcome.summary.merchantKeywordsEnrichedCount, roundTripped.onlineEnrichment.merchantKeywordsEnrichedCount)
+        assertEquals("B2B SaaS & Digital Commerce", roundTripped.onlineEnrichment.deepSectorClassification)
+        assertEquals("High", roundTripped.onlineEnrichment.deepConfidenceLevel)
+        assertEquals(4, roundTripped.onlineEnrichment.offlineVsOnlineDiff?.offlineOthersCount)
+        assertEquals(0, roundTripped.onlineEnrichment.offlineVsOnlineDiff?.onlineOthersCount)
+        assertEquals(620_000.0, roundTripped.onlineEnrichment.offlineVsOnlineDiff?.onlinePrimaryEligibility ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `optional applicant and sister company names strip internal credits from ABB and top credits`() {
+        val verifiedAudit = listOf(
+            FileForensicAudit("entity_stmt.pdf", "ICICI Bank", "0011223344", "Sep-26", 1, 1500, "ICICI Engine", "ICICI", 1, ForensicStatus.VERIFIED, listOf("Verified"))
+        )
+        val txns = listOf(
+            BankTransaction(1, "2026-09-02", "02-Sep-26", "", "NEFT/ACME BUYERS LTD/INV-101", 200_000.0, "Business Receipt", "Acme Buyers Ltd", 200_000.0, false, false, "entity_stmt.pdf"),
+            BankTransaction(2, "2026-09-10", "10-Sep-26", "", "RTGS/MEHTA INFRA PVT LTD/FUND TRF", 500_000.0, "Business Receipt", "Mehta Infra Pvt Ltd", 700_000.0, false, false, "entity_stmt.pdf"),
+            BankTransaction(3, "2026-09-20", "20-Sep-26", "", "IMPS/RAJESH MEHTA/OWN TRF", 100_000.0, "Business Receipt", "Rajesh Mehta", 800_000.0, false, false, "entity_stmt.pdf")
+        )
+
+        val strippedReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(
+                applicantId = "YV-ENT-01",
+                applicantName = "Rajesh Mehta",
+                businessName = "Mehta Logistics, Mehta Infra Pvt Ltd",
+                excludeInternalFromAbbAndTxns = true,
+                productType = ProductType.BUSINESS_LOAN
+            ),
+            metadata = AccountMetadata("ICICI Bank", "MEHTA LOGISTICS", "Mumbai", "0011223344", "ICIC0000011", "Sep-26"),
+            fileAudits = verifiedAudit,
+            transactions = txns
+        )
+
+        assertTrue(strippedReport.transactions.first { it.slNo == 2 }.isSelfTransfer)
+        assertTrue(strippedReport.transactions.first { it.slNo == 3 }.isSelfTransfer)
+        assertFalse(strippedReport.transactions.first { it.slNo == 1 }.isSelfTransfer)
+        assertEquals(600_000.0, strippedReport.totalInternalCredits, 0.01)
+        assertTrue(
+            "Expected stripped avgMonthlyBalance (${strippedReport.averageMonthlyBalance}) < rawAverageMonthlyBalance (${strippedReport.rawAverageMonthlyBalance})",
+            strippedReport.averageMonthlyBalance < strippedReport.rawAverageMonthlyBalance
+        )
+        assertEquals(200_000.0, strippedReport.monthlyMetrics.first().balAsOn10th, 0.01)
+        assertEquals(200_000.0, strippedReport.monthlyMetrics.first().balAsOn20th, 0.01)
+        assertTrue(strippedReport.topCredits.all { it.partyName == "Acme Buyers Ltd" })
+
+        val keptRawReport = UnderwritingAnalyticsEngine.analyze(
+            config = ApplicantConfig(
+                applicantId = "YV-ENT-02",
+                applicantName = "Rajesh Mehta",
+                businessName = "Mehta Logistics, Mehta Infra Pvt Ltd",
+                excludeInternalFromAbbAndTxns = false,
+                productType = ProductType.BUSINESS_LOAN
+            ),
+            metadata = AccountMetadata("ICICI Bank", "MEHTA LOGISTICS", "Mumbai", "0011223344", "ICIC0000011", "Sep-26"),
+            fileAudits = verifiedAudit,
+            transactions = txns
+        )
+
+        assertEquals(keptRawReport.rawAverageMonthlyBalance, keptRawReport.averageMonthlyBalance, 0.01)
+        assertEquals(700_000.0, keptRawReport.monthlyMetrics.first().balAsOn10th, 0.01)
+        assertEquals(800_000.0, keptRawReport.monthlyMetrics.first().balAsOn20th, 0.01)
+        assertTrue(keptRawReport.topCredits.any { it.slNo == 2 && it.partyName.contains("Mehta Infra", ignoreCase = true) })
+    }
+
+    @Test
+    fun `optional business type refines non-personal loans while keeping personal loan untouched and round-trips json`() {
+        val verifiedAudit = listOf(
+            FileForensicAudit("biz_type.pdf", "Axis Bank", "918020012345", "Aug-26", 1, 1500, "Axis Engine", "Axis", 1, ForensicStatus.VERIFIED, listOf("Verified"))
+        )
+        val txns = listOf(
+            BankTransaction(1, "2026-08-03", "03-Aug-26", "", "NEFT/GLOBAL EXPORTS/INV-88", 650_000.0, "Business Receipt", "Global Exports", 850_000.0, false, false, "biz_type.pdf"),
+            BankTransaction(2, "2026-08-10", "10-Aug-26", "", "NEFT/METRO RETAIL/INV-89", 550_000.0, "Business Receipt", "Metro Retail", 1_400_000.0, false, false, "biz_type.pdf"),
+            BankTransaction(3, "2026-08-18", "18-Aug-26", "", "ACH/SUPPLIER PAYMENT", -420_000.0, "Vendor Payment", "Raw Materials Co", 980_000.0, false, false, "biz_type.pdf"),
+            BankTransaction(4, "2026-08-25", "25-Aug-26", "", "NACH/EXISTING TERM EMI", -35_000.0, "EMI / Loan", "HDFC Bank", 945_000.0, false, false, "biz_type.pdf")
+        )
+
+        fun evaluateFor(businessType: com.example.bsa.model.BusinessType): Pair<AnalysisReport, com.example.bsa.engine.CreditIntelligenceSummary> {
+            val report = UnderwritingAnalyticsEngine.analyze(
+                config = ApplicantConfig(
+                    applicantId = "YV-BT-${businessType.name}",
+                    applicantName = "Ananya Kapoor",
+                    businessName = "Kapoor Precision Works",
+                    businessType = businessType,
+                    productType = ProductType.BUSINESS_LOAN
+                ),
+                metadata = AccountMetadata("Axis Bank", "KAPOOR PRECISION WORKS", "Pune", "918020012345", "UTIB0000101", "Aug-26"),
+                fileAudits = verifiedAudit,
+                transactions = txns
+            )
+            return report to com.example.bsa.engine.CreditIntelligenceEngine.evaluate(report)
+        }
+
+        val (propReport, propIntel) = evaluateFor(com.example.bsa.model.BusinessType.PROPRIETARY)
+        val (_, partIntel) = evaluateFor(com.example.bsa.model.BusinessType.PARTNERSHIP)
+        val (_, llpIntel) = evaluateFor(com.example.bsa.model.BusinessType.LLP)
+        val (pvtReport, pvtIntel) = evaluateFor(com.example.bsa.model.BusinessType.PVT_LTD)
+        val (_, ltdIntel) = evaluateFor(com.example.bsa.model.BusinessType.LTD)
+        val (_, hufIntel) = evaluateFor(com.example.bsa.model.BusinessType.HUF)
+
+        val nonPersonalSegments = listOf(
+            ProductType.BUSINESS_LOAN,
+            ProductType.WORKING_CAPITAL,
+            ProductType.HOME_LOAN,
+            ProductType.LOAN_AGAINST_PROPERTY,
+            ProductType.AUTO_LOAN,
+            ProductType.EDUCATION_LOAN,
+            ProductType.EQUIPMENT_LOAN
+        )
+        nonPersonalSegments.forEach { segment ->
+            val hufAmt = hufIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+            val propAmt = propIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+            val partAmt = partIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+            val llpAmt = llpIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+            val pvtAmt = pvtIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+            val ltdAmt = ltdIntel.segmentEligibilities.first { it.productType == segment }.recommendedAmount
+
+            assertTrue("Expected HUF <= Proprietary for $segment ($hufAmt vs $propAmt)", hufAmt <= propAmt)
+            assertTrue("Expected Partnership > Proprietary for $segment ($partAmt vs $propAmt)", partAmt > propAmt)
+            assertTrue("Expected LLP >= Partnership for $segment ($llpAmt vs $partAmt)", llpAmt >= partAmt)
+            assertTrue("Expected Pvt Ltd > LLP for $segment ($pvtAmt vs $llpAmt)", pvtAmt > llpAmt)
+            assertTrue("Expected Ltd >= Pvt Ltd for $segment ($ltdAmt vs $pvtAmt)", ltdAmt >= pvtAmt)
+        }
+
+        val plBase = propIntel.segmentEligibilities.first { it.productType == ProductType.PERSONAL_LOAN }
+        listOf(partIntel, llpIntel, pvtIntel, ltdIntel, hufIntel).forEach { otherIntel ->
+            val plOther = otherIntel.segmentEligibilities.first { it.productType == ProductType.PERSONAL_LOAN }
+            assertEquals(plBase.recommendedAmount, plOther.recommendedAmount, 0.01)
+            assertEquals(plBase.conservativeAmount, plOther.conservativeAmount, 0.01)
+            assertEquals(plBase.maxEligibleAmount, plOther.maxEligibleAmount, 0.01)
+        }
+
+        // Verify Quick Eligibility Calculator parity across BusinessType & unchanged Personal Loan
+        val baseInput = com.example.bsa.service.EligibilityCalculatorService.calculateFromReport(propReport).input
+        val calcProp = com.example.bsa.service.EligibilityCalculatorService.calculateFromMetrics(
+            baseInput.copy(businessType = com.example.bsa.model.BusinessType.PROPRIETARY)
+        )
+        val calcLtd = com.example.bsa.service.EligibilityCalculatorService.calculateFromMetrics(
+            baseInput.copy(businessType = com.example.bsa.model.BusinessType.LTD)
+        )
+        val calcHuf = com.example.bsa.service.EligibilityCalculatorService.calculateFromMetrics(
+            baseInput.copy(businessType = com.example.bsa.model.BusinessType.HUF)
+        )
+        assertTrue(
+            calcLtd.segments.first { it.productType == ProductType.BUSINESS_LOAN }.recommendedAmount >
+                calcProp.segments.first { it.productType == ProductType.BUSINESS_LOAN }.recommendedAmount
+        )
+        assertTrue(
+            calcHuf.segments.first { it.productType == ProductType.HOME_LOAN }.recommendedAmount <
+                calcProp.segments.first { it.productType == ProductType.HOME_LOAN }.recommendedAmount
+        )
+        assertEquals(
+            calcProp.segments.first { it.productType == ProductType.PERSONAL_LOAN }.recommendedAmount,
+            calcLtd.segments.first { it.productType == ProductType.PERSONAL_LOAN }.recommendedAmount,
+            0.01
+        )
+        assertEquals(
+            calcProp.segments.first { it.productType == ProductType.PERSONAL_LOAN }.recommendedAmount,
+            calcHuf.segments.first { it.productType == ProductType.PERSONAL_LOAN }.recommendedAmount,
+            0.01
+        )
+
+        // Verify JSON serialization round-trip of applicant/business metadata & raw EOD field
+        val restored = AnalysisReportSerializer.fromJson(AnalysisReportSerializer.toJson(pvtReport))
+        assertEquals("Ananya Kapoor", restored.config.applicantName)
+        assertEquals("Kapoor Precision Works", restored.config.businessName)
+        assertEquals(com.example.bsa.model.BusinessType.PVT_LTD, restored.config.businessType)
+        assertEquals(true, restored.config.excludeInternalFromAbbAndTxns)
+        assertEquals(pvtReport.rawAverageMonthlyBalance, restored.rawAverageMonthlyBalance, 0.01)
+    }
+
+    @Test
+    fun `od interest calculator computes daily period overlimit commitment charges and equivalent term emi`() {
+        val toolkit = com.example.bsa.engine.FinancialToolkitEngine
+        val od = toolkit.computeOdInterest(
+            sanctionedLimit = 2_500_000.0,
+            avgUtilizedAmount = 2_000_000.0,
+            annualRatePct = 11.5,
+            billingDays = 30,
+            overlimitAmount = 200_000.0,
+            penalOverlimitRatePct = 2.0,
+            commitmentFeePct = 0.5,
+            compareTermTenureMonths = 36
+        )
+
+        val expectedDaily = 2_000_000.0 * 0.115 / 365.0
+        assertEquals(expectedDaily, od.dailyRegularInterest, 0.01)
+        assertEquals(expectedDaily * 30.0, od.periodRegularInterest, 0.01)
+        assertEquals(80.0, od.utilizationPct, 0.01)
+        assertEquals(500_000.0, od.unutilizedLimit, 0.01)
+        assertTrue(od.periodOverlimitPenalInterest > 0.0)
+        assertTrue(od.periodCommitmentFee > 0.0)
+        assertEquals(
+            od.periodRegularInterest + od.periodOverlimitPenalInterest + od.periodCommitmentFee,
+            od.totalPeriodOdCharge,
+            0.01
+        )
+        assertTrue(od.equivalentTermEmiOnSanctioned > od.equivalentTermEmiOnUtilized)
+        assertTrue(od.equivalentTermEmiOnSanctioned > od.totalPeriodOdCharge)
+        assertTrue(od.monthlyCashOutflowSavingsVsSanctionedEmi > 0.0)
+
+        val text = toolkit.buildOdInterestSummaryText(od)
+        assertTrue(text.contains("OD / CC INTEREST & EMI COMPARISON"))
+        assertTrue(text.contains("Equiv. 36m Term EMI"))
     }
 }
 

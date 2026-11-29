@@ -74,11 +74,12 @@ object ExcelWorkbookWriter {
 
         val intel = CreditIntelligenceEngine.evaluate(report)
         val deep = DeepUnderwritingAnalytics.analyze(report)
+        val rankOne = RankOneUnderwritingEngine.analyze(report, intel, deep)
         val effectiveCam = camProfile ?: UnderwriterCamProfile.defaultForReport(intel)
 
         val builders: List<() -> String> = listOf(
-            { buildSummarySheet(report, intel, includeApplicantBlock = true, excelConfig = excelConfig) },
-            { buildSummarySheet(report, intel, includeApplicantBlock = false, excelConfig = excelConfig) },
+            { buildSummarySheet(report, intel, rankOne, includeApplicantBlock = true, excelConfig = excelConfig) },
+            { buildSummarySheet(report, intel, rankOne, includeApplicantBlock = false, excelConfig = excelConfig) },
             { buildEodBalancesSheet(report, excelConfig) },
             { buildLoanTrackSheet(report, excelConfig) },
             { buildTransactionsSheet(report, excelConfig) },
@@ -94,7 +95,7 @@ object ExcelWorkbookWriter {
             { buildChannelAndCashSheet(deep, excelConfig) },
             { buildCategorySpendAnalyticsSheet(deep, excelConfig) },
             { buildCounterpartyConcentrationSheet(deep, excelConfig) },
-            { buildUnderwriterCam360Sheet(report, intel, deep, effectiveCam, excelConfig) }
+            { buildUnderwriterCam360Sheet(report, intel, deep, rankOne, effectiveCam, excelConfig) }
         )
 
         val sheetsXml = ArrayList<String>(totalSheets)
@@ -125,6 +126,7 @@ object ExcelWorkbookWriter {
     private fun buildSummarySheet(
         report: AnalysisReport,
         intel: CreditIntelligenceSummary,
+        rankOne: RankOneUnderwritingSummary,
         includeApplicantBlock: Boolean,
         excelConfig: ExcelExportConfig
     ): String {
@@ -191,6 +193,24 @@ object ExcelWorkbookWriter {
                 CellSpec.str("Verified Branch", S_LABEL_BOLD), CellSpec.str(branchText),
                 CellSpec.str("Online Enriched Txns", S_LABEL_BOLD), CellSpec.num(report.onlineEnrichment.enrichedTransactionsCount.toDouble(), S_INT)
             ))
+            report.onlineEnrichment.offlineVsOnlineDiff?.let { diff ->
+                sb.addRow(listOf(
+                    CellSpec.str("Offline vs Online Diff (Others)", S_LABEL_BOLD),
+                    CellSpec.str("Offline ${diff.offlineOthersCount} -> Active ${diff.onlineOthersCount}"),
+                    CellSpec.str("Identified Parties (Offline -> Active)", S_LABEL_BOLD),
+                    CellSpec.str("${diff.offlineIdentifiedPartiesCount} -> ${diff.onlineIdentifiedPartiesCount}"),
+                    CellSpec.str("Verified Holidays / Flags", S_LABEL_BOLD),
+                    CellSpec.str("${report.onlineEnrichment.verifiedHolidayCount} synced (${diff.offlineHolidayFlaggedCount} -> ${diff.onlineHolidayFlaggedCount})")
+                ))
+            }
+            if (report.onlineEnrichment.deepCashflowDiagnosis.isNotBlank()) {
+                sb.addRow(listOf(
+                    CellSpec.str("Online Deep Sector", S_LABEL_BOLD),
+                    CellSpec.str(report.onlineEnrichment.deepSectorClassification.ifBlank { "General" }),
+                    CellSpec.str("AI Cash-Flow Diagnosis", S_LABEL_BOLD),
+                    CellSpec.str(report.onlineEnrichment.deepCashflowDiagnosis)
+                ))
+            }
             sb.addEmptyRow()
             sb.addRow(listOf(CellSpec.str("MONTHWISE DETAILS (REVERSE CHRONOLOGICAL — 35 METRICS)", S_SECTION_HEADER)))
         } else {
@@ -296,7 +316,7 @@ object ExcelWorkbookWriter {
             sb.addRow(rowCells)
         }
 
-        // Executive Credit Intelligence & 4-Segment Loan Eligibility Matrix on Tab 1 (Summary)
+        // Executive Credit Intelligence & 8-Segment Loan Eligibility Matrix on Tab 1 (Summary)
         if (includeApplicantBlock) {
             val verdictStyle = when (intel.verdict) {
                 UnderwritingVerdict.STRONG_APPROVE -> S_FLAG_GREEN
@@ -339,7 +359,7 @@ object ExcelWorkbookWriter {
             ))
 
             sb.addEmptyRow()
-            sb.addRow(listOf(CellSpec.str("4-SEGMENT LOAN ELIGIBILITY MATRIX (AUTO | BUSINESS | WORKING CAPITAL | HOME)", S_SECTION_HEADER)))
+            sb.addRow(listOf(CellSpec.str("8-SEGMENT LOAN ELIGIBILITY MATRIX (AUTO | PERSONAL | BL | WC | HOME | LAP | EDU | EQUIP)", S_SECTION_HEADER)))
             sb.addRow(listOf(
                 CellSpec.str("Loan Segment", S_TABLE_HEADER),
                 CellSpec.str("Underwriting Program", S_TABLE_HEADER),
@@ -375,6 +395,34 @@ object ExcelWorkbookWriter {
                     CellSpec.str(seg.limitingFactor)
                 ))
             }
+
+            sb.addEmptyRow()
+            sb.addRow(listOf(CellSpec.str("RANK-1 CASH FLOW & FORENSIC RADAR (WINDOW-DRESSING, BENFORD, CIRCULAR)", S_SECTION_HEADER)))
+            sb.addRow(listOf(
+                CellSpec.str("Forensic Readiness Score", S_LABEL_BOLD),
+                CellSpec.num(rankOne.forensicReadinessScore.toDouble(), S_INT_BOLD),
+                CellSpec.str("Core Operating Median Bal", S_LABEL_BOLD),
+                CellSpec.num(rankOne.cashFlow.coreOperatingBalance, S_CURRENCY_BOLD),
+                CellSpec.str("Window-Dressing Verdict", S_LABEL_BOLD),
+                CellSpec.str("${rankOne.cashFlow.windowDressingVerdict} (${String.format(Locale.ROOT, "%.2fx", rankOne.cashFlow.windowDressingRatio)})",
+                    if (rankOne.cashFlow.monthEndSpikeDetected || rankOne.cashFlow.windowDressingRatio >= 1.45) S_FLAG_RED else S_FLAG_GREEN)
+            ))
+            sb.addRow(listOf(
+                CellSpec.str("Turnover Seasonality CV%", S_LABEL_BOLD),
+                CellSpec.num(rankOne.cashFlow.monthlyTurnoverCvPct / 100.0, S_PERCENT_BOLD),
+                CellSpec.str("Benford First-Digit MAD%", S_LABEL_BOLD),
+                CellSpec.num(rankOne.circularAndBenford.benfordMadPct / 100.0, S_PERCENT_BOLD),
+                CellSpec.str("Circular / Pass-Throughs", S_LABEL_BOLD),
+                CellSpec.str("${rankOne.circularAndBenford.roundTripPairs.size} round-trip(s) | ${rankOne.circularAndBenford.passThroughEvents.size} pass-through(s)")
+            ))
+            sb.addRow(listOf(
+                CellSpec.str("Undisclosed Monthly Loan/Chit", S_LABEL_BOLD),
+                CellSpec.num(rankOne.commitments.undisclosedLoanLikeMonthly, S_CURRENCY_BOLD),
+                CellSpec.str("Fixed Operating Burn/mo", S_LABEL_BOLD),
+                CellSpec.num(rankOne.commitments.fixedOperatingMonthly, S_CURRENCY_BOLD),
+                CellSpec.str("Free Disposable Cash/mo", S_LABEL_BOLD),
+                CellSpec.num(rankOne.commitments.freeDisposableCashMonthly, S_CURRENCY_BOLD)
+            ))
         }
 
         // Unused warning guard on column vars
@@ -870,7 +918,7 @@ object ExcelWorkbookWriter {
     }
 
     // -------------------------------------------------------------------------
-    // Tab 12: Segment_Eligibility (Detailed 4-Segment Formulas & Policy Notes)
+    // Tab 12: Segment_Eligibility (Detailed 8-Segment Formulas & Policy Notes)
     // -------------------------------------------------------------------------
     private fun buildSegmentEligibilitySheet(
         report: AnalysisReport,
@@ -883,7 +931,7 @@ object ExcelWorkbookWriter {
         )
         sb.setColumnWidths(listOf(24.0, 28.0, 16.0, 18.0, 18.0, 18.0, 18.0, 22.0, 42.0))
 
-        sb.addRow(listOf(CellSpec.str("4-SEGMENT LOAN ELIGIBILITY ENGINE — BSA-YourView | yourview.in", S_BRAND_BANNER)))
+        sb.addRow(listOf(CellSpec.str("8-SEGMENT LOAN ELIGIBILITY ENGINE — BSA-YourView | yourview.in", S_BRAND_BANNER)))
         sb.addRow(listOf(
             CellSpec.str("Applicant: ${report.config.applicantId} | Holder: ${report.metadata.holderName} | Profile: ${intel.borrowerProfile.label}", S_LABEL_BOLD)
         ))
@@ -1389,6 +1437,7 @@ object ExcelWorkbookWriter {
         report: AnalysisReport,
         intel: CreditIntelligenceSummary,
         deep: DeepUnderwritingSummary,
+        rankOne: RankOneUnderwritingSummary,
         cam: UnderwriterCamProfile,
         excelConfig: ExcelExportConfig
     ): String {
@@ -1515,6 +1564,23 @@ object ExcelWorkbookWriter {
             CellSpec.str("Underwriter Remarks", S_LABEL_BOLD),
             CellSpec.str(cam.underwriterRemarks.ifBlank { "No custom remarks entered." })
         ))
+
+        // 6. Auto-Generated PD Queries & Rank-1 Forensic Radar
+        sb.addEmptyRow()
+        sb.addRow(listOf(CellSpec.str("6. AUTO-GENERATED CREDIT OFFICER PD QUERIES & FORENSIC RADAR", S_SECTION_HEADER)))
+        rankOne.pdQueries.forEach { q ->
+            val pStyle = when (q.priority) {
+                PdQueryPriority.HIGH -> S_FLAG_RED
+                PdQueryPriority.MEDIUM -> S_FLAG_AMBER
+                PdQueryPriority.INFO -> S_FLAG_GREEN
+            }
+            sb.addRow(listOf(
+                CellSpec.str(q.category, S_LABEL_BOLD),
+                CellSpec.str(q.priority.label, pStyle),
+                CellSpec.str(q.rationale),
+                CellSpec.str(q.question)
+            ))
+        }
 
         return sb.buildXml()
     }

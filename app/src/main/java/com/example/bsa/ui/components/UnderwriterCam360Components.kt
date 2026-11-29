@@ -43,6 +43,7 @@ fun UnderwriterCam360Workbench(
     onUpdateCam: ((UnderwriterCamProfile) -> UnderwriterCamProfile) -> Unit,
     onCopyBrief: () -> Unit,
     onExportExcel: () -> Unit,
+    onCopySanctionNote: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val eval = remember(report, intel, deep, camProfile) {
@@ -496,6 +497,15 @@ fun UnderwriterCam360Workbench(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    YourViewPrimaryButton(
+                        text = "Copy Sanction Note",
+                        icon = Icons.Filled.Description,
+                        onClick = onCopySanctionNote,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("copy_sanction_note_button")
+                    )
                 } else {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -506,6 +516,14 @@ fun UnderwriterCam360Workbench(
                             icon = Icons.Filled.ContentCopy,
                             onClick = onCopyBrief,
                             modifier = Modifier.fillMaxWidth()
+                        )
+                        YourViewPrimaryButton(
+                            text = "Copy Sanction Note",
+                            icon = Icons.Filled.Description,
+                            onClick = onCopySanctionNote,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("copy_sanction_note_button")
                         )
                         YourViewAccentButton(
                             text = "Export 18-Tab Excel",

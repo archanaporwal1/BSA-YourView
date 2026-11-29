@@ -11,10 +11,12 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.UploadFile
@@ -32,12 +34,15 @@ import com.example.bsa.service.PlayStoreUpdateService
 import com.example.bsa.ui.AppDestination
 import com.example.bsa.ui.BsaViewModel
 import com.example.bsa.ui.components.BrandTopHeader
+import com.example.bsa.ui.components.CaseComparisonDialog
+import com.example.bsa.ui.components.CloudAiConsentDialog
 import com.example.bsa.ui.components.PasswordPromptDialog
 import com.example.bsa.ui.screens.DashboardScreen
 import com.example.bsa.ui.screens.ExcelConfigScreen
 import com.example.bsa.ui.screens.HistoryScreen
 import com.example.bsa.ui.screens.IntakeScreen
 import com.example.bsa.ui.screens.SettingsScreen
+import com.example.bsa.ui.screens.ToolkitScreen
 import com.example.ui.theme.BankAnalysierTheme
 import java.io.File
 
@@ -49,6 +54,7 @@ fun BankAnalysierApp(
     val savedCases by viewModel.savedCases.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    var showDashboardCloudConsent by remember { mutableStateOf(false) }
 
     val systemDark = isSystemInDarkTheme()
     val isDarkTheme = when (uiState.settings.themeMode) {
@@ -83,6 +89,15 @@ fun BankAnalysierApp(
     ) { uri ->
         if (uri != null) {
             viewModel.exportPdfSummaryToUri(uri)
+        }
+    }
+
+    // SAF CreateDocument for saving Tally/Sheets CSV Ledger (.csv)
+    val csvSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportCsvToUri(uri)
         }
     }
 
@@ -223,6 +238,10 @@ fun BankAnalysierApp(
                                     onRemoveFile = viewModel::removeStagedFile,
                                     onApplicantIdChange = viewModel::updateApplicantId,
                                     onSourceNameChange = viewModel::updateSourceName,
+                                    onApplicantNameChange = viewModel::updateApplicantName,
+                                    onBusinessNameChange = viewModel::updateBusinessName,
+                                    onBusinessTypeChange = viewModel::updateBusinessType,
+                                    onExcludeInternalFromAbbAndTxnsChange = viewModel::updateExcludeInternalFromAbbAndTxns,
                                     onProductTypeChange = viewModel::updateProductType,
                                     onFacilityTypeChange = viewModel::updateFacilityType,
                                     onSanctionedLimitChange = viewModel::updateSanctionedLimit,
@@ -230,6 +249,7 @@ fun BankAnalysierApp(
                                     onStartDateChange = viewModel::updateIntakeStartDate,
                                     onEndDateChange = viewModel::updateIntakeEndDate,
                                     onClearDates = viewModel::clearIntakeDateFilter,
+                                    onForceOfflineModeChange = viewModel::updateForceOfflineAnalysisMode,
                                     onRunAnalysis = viewModel::runForensicAnalysis
                                 )
 
@@ -240,6 +260,8 @@ fun BankAnalysierApp(
                                     onShareExcel = viewModel::prepareShareExcel,
                                     onExportPdfSummary = { pdfSummarySaveLauncher.launch(viewModel.defaultPdfSummaryFilename()) },
                                     onSharePdfSummary = viewModel::prepareSharePdfSummary,
+                                    onExportCsv = { csvSaveLauncher.launch(viewModel.defaultCsvFilename()) },
+                                    onShareCsv = viewModel::prepareShareCsv,
                                     onOpenExcelConfig = viewModel::openExcelConfig,
                                     onCopyBrief = {
                                         val brief = viewModel.buildExecutiveBriefText()
@@ -260,6 +282,33 @@ fun BankAnalysierApp(
                                             context.startActivity(Intent.createChooser(shareIntent, "Share Credit Brief"))
                                         }
                                     },
+                                    onCopySanctionNote = {
+                                        val note = viewModel.buildSanctionNoteText()
+                                        if (note != null) {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("BSA-YourView Sanction Note", note))
+                                            viewModel.notifyStatus("Formal Sanction Recommendation Note copied to clipboard.")
+                                        }
+                                    },
+                                    onCopyPdSheet = {
+                                        val sheet = viewModel.buildPdQuerySheetText()
+                                        if (sheet != null) {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("BSA-YourView PD Query Sheet", sheet))
+                                            viewModel.notifyStatus("PD Query Sheet copied to clipboard.")
+                                        }
+                                    },
+                                    onSharePdSheet = {
+                                        val sheet = viewModel.buildPdQuerySheetText()
+                                        if (sheet != null) {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "BSA-YourView PD Query Sheet (${uiState.activeReport?.config?.applicantId.orEmpty()})")
+                                                putExtra(Intent.EXTRA_TEXT, sheet)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share PD Query Sheet"))
+                                        }
+                                    },
                                     onApplyDateFilter = viewModel::applyDashboardDateFilter,
                                     onApplyQuickDatePreset = viewModel::applyQuickDatePreset,
                                     onLedgerSearchChange = viewModel::updateLedgerSearch,
@@ -268,13 +317,28 @@ fun BankAnalysierApp(
                                     onLedgerSortOptionChange = viewModel::updateLedgerSortOption,
                                     onOverrideTransactionCategory = viewModel::overrideTransactionCategory,
                                     onUpdateCamProfile = viewModel::updateActiveCamProfile,
+                                    onSwitchProcessingMode = viewModel::rerunReportWithMode,
+                                    onEnableCloudAiAssist = { showDashboardCloudConsent = true },
                                     onGoToAnalyze = { viewModel.selectDestination(AppDestination.ANALYZE) }
+                                )
+
+                                AppDestination.TOOLS -> ToolkitScreen(
+                                    activeReport = uiState.activeReport,
+                                    activeCamProfile = uiState.activeCamProfile,
+                                    useCompactCurrency = uiState.settings.useCompactCurrency,
+                                    onCopyText = { label, text ->
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+                                        viewModel.notifyStatus("$label copied to clipboard.")
+                                    }
                                 )
 
                                 AppDestination.HISTORY -> HistoryScreen(
                                     cases = savedCases,
                                     onOpenCase = viewModel::openSavedCase,
-                                    onDeleteCase = viewModel::deleteSavedCase
+                                    onDeleteCase = viewModel::deleteSavedCase,
+                                    onCompareCases = viewModel::loadCasesForComparison,
+                                    isLoadingComparison = uiState.isLoadingComparison
                                 )
 
                                 AppDestination.SETTINGS -> SettingsScreen(
@@ -320,6 +384,32 @@ fun BankAnalysierApp(
                     onDismiss = viewModel::dismissPasswordPrompt
                 )
             }
+
+            // Side-by-Side Case Comparison Dialog
+            uiState.activeCaseComparison?.let { comparison ->
+                CaseComparisonDialog(
+                    comparison = comparison,
+                    onDismiss = viewModel::dismissCaseComparison
+                )
+            }
+
+            // Dashboard Cloud AI Opt-In Consent Dialog
+            if (showDashboardCloudConsent) {
+                CloudAiConsentDialog(
+                    onConfirmEnable = {
+                        showDashboardCloudConsent = false
+                        viewModel.updateOnlineAccuracyBoost(true)
+                        viewModel.updateCloudAiAssist(true)
+                        viewModel.rerunReportWithMode(strictOffline = false)
+                    },
+                    onViewPrivacyPolicy = {
+                        PlayStoreUpdateService.openPrivacyPolicy(context).onFailure {
+                            viewModel.notifyStatus("Visit https://yourview.in/privacy in your browser.")
+                        }
+                    },
+                    onDismiss = { showDashboardCloudConsent = false }
+                )
+            }
         }
     }
 }
@@ -329,6 +419,7 @@ private fun DestinationIcon(dest: AppDestination, selected: Boolean) {
     val icon = when (dest) {
         AppDestination.ANALYZE -> if (selected) Icons.Filled.UploadFile else Icons.Outlined.UploadFile
         AppDestination.REPORT -> if (selected) Icons.Filled.Assessment else Icons.Outlined.Assessment
+        AppDestination.TOOLS -> if (selected) Icons.Filled.Calculate else Icons.Outlined.Calculate
         AppDestination.HISTORY -> if (selected) Icons.Filled.History else Icons.Outlined.History
         AppDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
     }

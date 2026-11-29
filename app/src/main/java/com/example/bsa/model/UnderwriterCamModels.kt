@@ -156,9 +156,13 @@ data class UnderwriterCamProfile(
         fun defaultForReport(intel: CreditIntelligenceSummary): UnderwriterCamProfile {
             val defaultCollateral = when (intel.primarySegmentEligibility.productType) {
                 ProductType.HOME_LOAN -> CollateralType.RESIDENTIAL_PROPERTY
+                ProductType.LOAN_AGAINST_PROPERTY -> CollateralType.RESIDENTIAL_PROPERTY
                 ProductType.AUTO_LOAN -> CollateralType.VEHICLE_ASSET
                 ProductType.WORKING_CAPITAL -> CollateralType.COMMERCIAL_PROPERTY
-                ProductType.BUSINESS_LOAN -> CollateralType.UNSECURED
+                ProductType.EQUIPMENT_LOAN -> CollateralType.COMMERCIAL_PROPERTY
+                ProductType.BUSINESS_LOAN,
+                ProductType.PERSONAL_LOAN,
+                ProductType.EDUCATION_LOAN -> CollateralType.UNSECURED
             }
             return UnderwriterCamProfile(
                 collateralType = defaultCollateral,

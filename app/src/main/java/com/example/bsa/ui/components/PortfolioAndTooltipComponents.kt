@@ -570,9 +570,13 @@ object UnderwritingTooltips {
     fun segmentEligibility(segment: SegmentEligibilityResult): MetricTooltipContent {
         val formula = when (segment.productType) {
             ProductType.AUTO_LOAN -> "Min(FOIR 60% Capacity, 3.5x Checkpoint ABB, Income Multiplier) @ 9.25% / 60m"
+            ProductType.PERSONAL_LOAN -> "Min(FOIR 50%–55% Capacity, 20x–24x Monthly Net Income, 3x Checkpoint ABB) @ 12.90% / 48m"
             ProductType.BUSINESS_LOAN -> "Min(55% FOIR Capacity, 12%–18% Annualized True BTO, 4x ABB) @ 14.5% / 36m"
             ProductType.WORKING_CAPITAL -> "Nayak Committee Norm: 20% of Annualized True Business Turnover (excl. Self/Contra) @ 11.25% OD/CC"
             ProductType.HOME_LOAN -> "Min(55%–60% Long-Tenure FOIR Capacity, 60x Net Monthly Surplus) @ 8.65% / 240m"
+            ProductType.LOAN_AGAINST_PROPERTY -> "Min(60% Secured FOIR Capacity, 25%–32% Annualized True BTO, 5x ABB) @ 10.25% / 144m"
+            ProductType.EDUCATION_LOAN -> "Min(Co-Applicant 55% FOIR Capacity, 48x Net Monthly Income, 4.5x ABB) @ 9.85% / 120m"
+            ProductType.EQUIPMENT_LOAN -> "Min(58% Machinery FOIR Capacity, 20% Annualized True BTO, 4.5x ABB) @ 11.40% / 60m"
         }
         return MetricTooltipContent(
             title = "${segment.productType.displayName} Formula Explained",

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.bsa.model.BusinessType
 import com.example.bsa.model.FacilityType
 import com.example.bsa.model.ProductType
 import com.example.bsa.ui.BsaUiState
@@ -58,6 +59,10 @@ fun IntakeScreen(
     onRemoveFile: (String) -> Unit,
     onApplicantIdChange: (String) -> Unit,
     onSourceNameChange: (String) -> Unit,
+    onApplicantNameChange: (String) -> Unit = {},
+    onBusinessNameChange: (String) -> Unit = {},
+    onBusinessTypeChange: (BusinessType) -> Unit = {},
+    onExcludeInternalFromAbbAndTxnsChange: (Boolean) -> Unit = {},
     onProductTypeChange: (ProductType) -> Unit,
     onFacilityTypeChange: (FacilityType) -> Unit,
     onSanctionedLimitChange: (String) -> Unit,
@@ -65,6 +70,7 @@ fun IntakeScreen(
     onStartDateChange: (String?) -> Unit,
     onEndDateChange: (String?) -> Unit,
     onClearDates: () -> Unit,
+    onForceOfflineModeChange: (Boolean) -> Unit = {},
     onRunAnalysis: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -199,6 +205,10 @@ fun IntakeScreen(
                             uiState = uiState,
                             onApplicantIdChange = onApplicantIdChange,
                             onSourceNameChange = onSourceNameChange,
+                            onApplicantNameChange = onApplicantNameChange,
+                            onBusinessNameChange = onBusinessNameChange,
+                            onBusinessTypeChange = onBusinessTypeChange,
+                            onExcludeInternalFromAbbAndTxnsChange = onExcludeInternalFromAbbAndTxnsChange,
                             onProductTypeChange = onProductTypeChange,
                             onFacilityTypeChange = onFacilityTypeChange,
                             onSanctionedLimitChange = onSanctionedLimitChange,
@@ -206,6 +216,7 @@ fun IntakeScreen(
                             onStartDateChange = onStartDateChange,
                             onEndDateChange = onEndDateChange,
                             onClearDates = onClearDates,
+                            onForceOfflineModeChange = onForceOfflineModeChange,
                             onRunAnalysis = onRunAnalysis,
                             modifier = Modifier.weight(1f)
                         )
@@ -236,6 +247,10 @@ fun IntakeScreen(
                         uiState = uiState,
                         onApplicantIdChange = onApplicantIdChange,
                         onSourceNameChange = onSourceNameChange,
+                        onApplicantNameChange = onApplicantNameChange,
+                        onBusinessNameChange = onBusinessNameChange,
+                        onBusinessTypeChange = onBusinessTypeChange,
+                        onExcludeInternalFromAbbAndTxnsChange = onExcludeInternalFromAbbAndTxnsChange,
                         onProductTypeChange = onProductTypeChange,
                         onFacilityTypeChange = onFacilityTypeChange,
                         onSanctionedLimitChange = onSanctionedLimitChange,
@@ -243,6 +258,7 @@ fun IntakeScreen(
                         onStartDateChange = onStartDateChange,
                         onEndDateChange = onEndDateChange,
                         onClearDates = onClearDates,
+                        onForceOfflineModeChange = onForceOfflineModeChange,
                         onRunAnalysis = onRunAnalysis
                     )
                 }
@@ -260,6 +276,10 @@ private fun ApplicantFacilityFormSection(
     uiState: BsaUiState,
     onApplicantIdChange: (String) -> Unit,
     onSourceNameChange: (String) -> Unit,
+    onApplicantNameChange: (String) -> Unit,
+    onBusinessNameChange: (String) -> Unit,
+    onBusinessTypeChange: (BusinessType) -> Unit,
+    onExcludeInternalFromAbbAndTxnsChange: (Boolean) -> Unit,
     onProductTypeChange: (ProductType) -> Unit,
     onFacilityTypeChange: (FacilityType) -> Unit,
     onSanctionedLimitChange: (String) -> Unit,
@@ -267,6 +287,7 @@ private fun ApplicantFacilityFormSection(
     onStartDateChange: (String?) -> Unit,
     onEndDateChange: (String?) -> Unit,
     onClearDates: () -> Unit,
+    onForceOfflineModeChange: (Boolean) -> Unit,
     onRunAnalysis: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -337,6 +358,146 @@ private fun ApplicantFacilityFormSection(
                             .testTag("source_name_input")
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Optional Applicant Name + Business / Sister Company Name(s) for accurate internal/sister transfer detection
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth >= 420.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = uiState.config.applicantName,
+                        onValueChange = onApplicantNameChange,
+                        label = { Text("Applicant Name (Optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("e.g., Rajesh Sharma") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("applicant_name_input")
+                    )
+                    OutlinedTextField(
+                        value = uiState.config.businessName,
+                        onValueChange = onBusinessNameChange,
+                        label = { Text("Business / Sister Co. Name(s) (Optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("Comma-separated sister entities") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("business_name_input")
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = uiState.config.applicantName,
+                        onValueChange = onApplicantNameChange,
+                        label = { Text("Applicant Name (Optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("e.g., Rajesh Sharma") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("applicant_name_input")
+                    )
+                    OutlinedTextField(
+                        value = uiState.config.businessName,
+                        onValueChange = onBusinessNameChange,
+                        label = { Text("Business / Sister Co. Name(s) (Optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("Comma-separated sister entities") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("business_name_input")
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Business Type (Optional — refines eligibility except Personal Loan)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BusinessType.entries.forEach { bt ->
+                val selected = uiState.config.businessType == bt
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        val next = if (selected && bt != BusinessType.UNSPECIFIED) {
+                            BusinessType.UNSPECIFIED
+                        } else bt
+                        onBusinessTypeChange(next)
+                    },
+                    label = { Text(bt.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = if (selected && bt != BusinessType.UNSPECIFIED) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    modifier = Modifier.testTag("business_type_chip_${bt.name.lowercase()}")
+                )
+            }
+        }
+        if (uiState.config.businessType != BusinessType.UNSPECIFIED) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = uiState.config.businessType.policySummary + " (Personal Loan unchanged)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        onExcludeInternalFromAbbAndTxnsChange(!uiState.config.excludeInternalFromAbbAndTxns)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FilterAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Remove Internal & Sister Credits from ABB & Txns",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Strips matching self & sister-company credits from Checkpoint ABB, Top Credits, and True BTO while preserving audit trail.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = uiState.config.excludeInternalFromAbbAndTxns,
+                    onCheckedChange = onExcludeInternalFromAbbAndTxnsChange,
+                    modifier = Modifier.testTag("exclude_internal_abb_txns_switch")
+                )
             }
         }
 
@@ -505,6 +666,182 @@ private fun ApplicantFacilityFormSection(
             onStartDateSelected = onStartDateChange,
             onEndDateSelected = onEndDateChange,
             onClearDates = onClearDates
+        )
+
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(14.dp))
+
+        // 4. Processing Engine Mode Selector (Online Hybrid Complex vs 100% Strict Offline)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (!uiState.forceOfflineAnalysisMode && uiState.isDeviceOnline) {
+                        Icons.Filled.CloudDone
+                    } else {
+                        Icons.Filled.CloudOff
+                    },
+                    contentDescription = null,
+                    tint = if (!uiState.forceOfflineAnalysisMode && uiState.isDeviceOnline) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+                Text(
+                    text = "4. Processing Engine Mode",
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (uiState.isDeviceOnline) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                }
+            ) {
+                Text(
+                    text = if (uiState.isDeviceOnline) "NET ONLINE" else "NET OFFLINE",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (uiState.isDeviceOnline) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val onlineSelected = !uiState.forceOfflineAnalysisMode
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onForceOfflineModeChange(false) }
+                    .testTag("engine_mode_online_hybrid"),
+                shape = RoundedCornerShape(10.dp),
+                color = if (onlineSelected) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                },
+                border = BorderStroke(
+                    width = if (onlineSelected) 1.5.dp else 1.dp,
+                    color = if (onlineSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudSync,
+                            contentDescription = null,
+                            tint = if (onlineSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Online Hybrid",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (uiState.isDeviceOnline) {
+                            "RBI IFSC + UPI + Holidays + AI"
+                        } else {
+                            "Auto-falls back offline"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onForceOfflineModeChange(true) }
+                    .testTag("engine_mode_strict_offline"),
+                shape = RoundedCornerShape(10.dp),
+                color = if (!onlineSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                },
+                border = BorderStroke(
+                    width = if (!onlineSelected) 1.5.dp else 1.dp,
+                    color = if (!onlineSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            tint = if (!onlineSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Strict Offline",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "100% local on-device",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (!uiState.forceOfflineAnalysisMode && uiState.isDeviceOnline) {
+                "Online Hybrid Complex Mode verifies up to 40 IFSCs, maps 22+ UPI VPA handles, enriches merchant/statutory narrations, syncs state RBI holidays & computes live Offline-vs-Online diffs."
+            } else {
+                "100% Offline Deterministic Mode audits all 55+ banks locally on-device with zero network calls and still shows the full Offline-vs-Online capability breakdown."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(Modifier.height(18.dp))

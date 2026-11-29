@@ -34,27 +34,36 @@ object UnderwritingAnalyticsEngine {
             else -> ForensicStatus.VERIFIED
         }
 
+        // Re-apply optional Applicant Name + Business / Sister Company Names so internal & sister credits
+        // are always flagged cleanly even when invoked directly or after date-range / config updates.
+        val entityNames = FuzzyMatcherAndCategorizer.parseEntityNames(config.applicantName, config.businessName)
+        val normalizedInputTxns = if (entityNames.isNotEmpty()) {
+            FuzzyMatcherAndCategorizer.reapplyEntityNames(transactions, metadata.holderName, entityNames)
+        } else {
+            transactions
+        }
+
         // Filter transactions strictly to the user-selected date range (if configured)
         val startFilter = config.filterStartDateIso?.takeIf { it.isNotBlank() }
         val endFilter = config.filterEndDateIso?.takeIf { it.isNotBlank() }
         val hasDateFilter = startFilter != null || endFilter != null
 
         // Determine exact carried-forward opening balance prior to startFilter
-        val priorBalanceBeforeFilter: Double? = if (startFilter != null && transactions.isNotEmpty()) {
-            transactions.lastOrNull { it.dateIso < startFilter }?.balance
-                ?: transactions.firstOrNull { it.dateIso >= startFilter }?.let { it.balance - it.amount }
+        val priorBalanceBeforeFilter: Double? = if (startFilter != null && normalizedInputTxns.isNotEmpty()) {
+            normalizedInputTxns.lastOrNull { it.dateIso < startFilter }?.balance
+                ?: normalizedInputTxns.firstOrNull { it.dateIso >= startFilter }?.let { it.balance - it.amount }
         } else {
             null
         }
 
         val scopedTransactions = if (hasDateFilter) {
-            transactions.filter { t ->
+            normalizedInputTxns.filter { t ->
                 val afterStart = startFilter == null || t.dateIso >= startFilter
                 val beforeEnd = endFilter == null || t.dateIso <= endFilter
                 afterStart && beforeEnd
             }.mapIndexed { idx, t -> t.copy(slNo = idx + 1) }
         } else {
-            transactions
+            normalizedInputTxns
         }
 
         val effectivePeriod = when {
@@ -68,14 +77,27 @@ object UnderwritingAnalyticsEngine {
         }
         val effectiveMeta = metadata.copy(statementPeriod = effectivePeriod)
 
-        // 1. Daily EOD Calendar Resampling strictly across the exact selected date window
-        val dailyEodMap = resampleDailyEodBalances(
+        // 1. Daily EOD Calendar Resampling: compute both raw ledger EOD and internal/sister-credit-stripped EOD
+        val rawDailyEodMap = resampleDailyEodBalances(
             transactions = scopedTransactions,
             explicitStartIso = startFilter,
             explicitEndIso = endFilter,
-            openingBalanceHint = priorBalanceBeforeFilter
+            openingBalanceHint = priorBalanceBeforeFilter,
+            excludeInternalFloat = false
         )
-        val chronologicalMonthKeys = dailyEodMap.keys
+        val effectiveDailyEodMap = if (config.excludeInternalFromAbbAndTxns) {
+            resampleDailyEodBalances(
+                transactions = scopedTransactions,
+                explicitStartIso = startFilter,
+                explicitEndIso = endFilter,
+                openingBalanceHint = priorBalanceBeforeFilter,
+                excludeInternalFloat = true
+            )
+        } else {
+            rawDailyEodMap
+        }
+
+        val chronologicalMonthKeys = effectiveDailyEodMap.keys
             .filter { it.length >= 7 }
             .map { it.substring(0, 7) }
             .distinct()
@@ -87,12 +109,12 @@ object UnderwritingAnalyticsEngine {
             val row = linkedMapOf<String, Double?>()
             for (monthKey in chronologicalMonthKeys) {
                 val dateKey = String.format(Locale.ROOT, "%s-%02d", monthKey, day)
-                row[formatMonthLabel(monthKey)] = dailyEodMap[dateKey]
+                row[formatMonthLabel(monthKey)] = effectiveDailyEodMap[dateKey]
             }
             eodMatrixByDay[day] = row
         }
 
-        // 2. Build Reverse-Chronological Monthly Metrics (all 35 rows)
+        // 2. Build Reverse-Chronological Monthly Metrics (cleaned ABB + raw ABB audit trail)
         val dpLimit = when {
             config.drawingPowerLimit > 0.0 -> config.drawingPowerLimit
             config.sanctionedOdLimit > 0.0 -> config.sanctionedOdLimit
@@ -103,7 +125,8 @@ object UnderwritingAnalyticsEngine {
             computeMonthMetric(
                 monthKey = monthKey,
                 monthTxns = scopedTransactions.filter { it.dateIso.startsWith(monthKey) },
-                dailyEodMap = dailyEodMap,
+                dailyEodMap = effectiveDailyEodMap,
+                rawDailyEodMap = rawDailyEodMap,
                 dpLimit = dpLimit
             )
         }
@@ -111,13 +134,18 @@ object UnderwritingAnalyticsEngine {
         // 3. Loan Track Matrix (EMI amounts as rows x Month/Year columns with payment dates)
         val loanTrack = buildLoanTrack(scopedTransactions)
 
-        // 4. Top Credits & Top Debits (store up to 50 so Excel Top-50 setting works seamlessly), Self Transfers, Grouped Parties
-        val topCredits = scopedTransactions.filter { it.amount > 0 }.sortedByDescending { it.amount }.take(50)
+        // 4. Top Credits (excluding internal & sister-company credits when enabled), Top Debits, Self Transfers, Grouped Parties
+        val topCredits = scopedTransactions
+            .filter { t ->
+                t.amount > 0 && (!config.excludeInternalFromAbbAndTxns || !FuzzyMatcherAndCategorizer.isInternalCredit(t))
+            }
+            .sortedByDescending { it.amount }
+            .take(50)
         val topDebits = scopedTransactions.filter { it.amount < 0 }.sortedBy { it.amount }.take(50)
         val selfTransfers = scopedTransactions.filter { it.isSelfTransfer }
         val groupedParties = buildGroupedParties(scopedTransactions)
 
-        // 5. All 10 Exact Fraud & Behavioural Triggers via FraudScreeningService
+        // 5. All 10 Exact Fraud & Behavioural Triggers via FraudScreeningService (uses raw ledger EOD for integrity)
         val screeningConfig = if (!autoSuppressOdNegativeEod && config.facilityType != FacilityType.NONE) {
             config.copy(facilityType = FacilityType.NONE)
         } else {
@@ -127,7 +155,7 @@ object UnderwritingAnalyticsEngine {
             config = screeningConfig,
             fileAudits = fileAudits,
             transactions = scopedTransactions,
-            dailyEodMap = dailyEodMap,
+            dailyEodMap = rawDailyEodMap,
             extraBankHolidaysByIso = extraBankHolidaysByIso
         )
         val fraudIndicators = screeningReport.indicators
@@ -159,7 +187,8 @@ object UnderwritingAnalyticsEngine {
         transactions: List<BankTransaction>,
         explicitStartIso: String? = null,
         explicitEndIso: String? = null,
-        openingBalanceHint: Double? = null
+        openingBalanceHint: Double? = null,
+        excludeInternalFloat: Boolean = false
     ): LinkedHashMap<String, Double> {
         val result = linkedMapOf<String, Double>()
         if (transactions.isEmpty() && (explicitStartIso == null || explicitEndIso == null || openingBalanceHint == null)) {
@@ -167,8 +196,16 @@ object UnderwritingAnalyticsEngine {
         }
 
         val txnEodByDate = linkedMapOf<String, Double>()
+        var excessInternalFloat = 0.0
         for (txn in transactions) {
-            txnEodByDate[txn.dateIso] = txn.balance
+            if (excludeInternalFloat) {
+                if (FuzzyMatcherAndCategorizer.isInternalCredit(txn)) {
+                    excessInternalFloat += txn.amount
+                } else if (txn.isSelfTransfer && txn.amount < 0) {
+                    excessInternalFloat = (excessInternalFloat - abs(txn.amount)).coerceAtLeast(0.0)
+                }
+            }
+            txnEodByDate[txn.dateIso] = txn.balance - excessInternalFloat
         }
 
         val startCal = when {
@@ -207,10 +244,13 @@ object UnderwritingAnalyticsEngine {
         monthKey: String,
         monthTxns: List<BankTransaction>,
         dailyEodMap: LinkedHashMap<String, Double>,
+        rawDailyEodMap: LinkedHashMap<String, Double>,
         dpLimit: Double
     ): MonthlyMetric {
         val monthDays = dailyEodMap.entries.filter { it.key.startsWith(monthKey) }
+        val rawMonthDays = rawDailyEodMap.entries.filter { it.key.startsWith(monthKey) }
         val eodValues = monthDays.map { it.value }
+        val rawEodValues = rawMonthDays.map { it.value }
         val openingBal = monthTxns.firstOrNull()?.let { it.balance - it.amount }
             ?: eodValues.firstOrNull() ?: 0.0
         val closingBal = eodValues.lastOrNull() ?: monthTxns.lastOrNull()?.balance ?: 0.0
@@ -221,6 +261,7 @@ object UnderwritingAnalyticsEngine {
         val balMonthEnd = closingBal
 
         val avgEod = if (eodValues.isNotEmpty()) eodValues.average() else 0.0
+        val rawAvgEod = if (rawEodValues.isNotEmpty()) rawEodValues.average() else avgEod
         val minEod = eodValues.minOrNull() ?: 0.0
         val maxEod = eodValues.maxOrNull() ?: 0.0
 
@@ -306,7 +347,8 @@ object UnderwritingAnalyticsEngine {
             chequeBounceAmount = chequeBounceTxns.sumOf { abs(it.amount) },
             chequeBounceCount = chequeBounceTxns.size,
             emiReturnAmount = emiReturnTxns.sumOf { abs(it.amount) },
-            emiReturnCount = emiReturnTxns.size
+            emiReturnCount = emiReturnTxns.size,
+            rawAverageEodBalance = rawAvgEod
         )
     }
 

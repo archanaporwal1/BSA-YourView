@@ -77,21 +77,37 @@ object FuzzyMatcherAndCategorizer {
         "Logistics" to Regex("""\b(DELHIVERY|BLUE\s*DART|DTDC|PORTER|BLUEDART|SHIPROCKET|FEDEX|DHL|VRL\s*LOGISTICS|TCI\s*EXPRESS|SAFEEXPRESS|GATI|COURIER|FREIGHT|TRANSPORT|CARGO|PACKERS)\b""", RegexOption.IGNORE_CASE)
     )
 
+    fun parseEntityNames(applicantName: String, businessName: String): List<String> {
+        return listOf(applicantName, businessName)
+            .flatMap { raw -> raw.split(',', ';', '|', '\n') }
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { it.uppercase(Locale.ROOT) }
+    }
+
     fun categorizeAll(
         holderName: String,
         verifiedRows: List<Pair<RawParsedTransaction, Boolean>>,
-        fuzzyThreshold: Int = 82
+        fuzzyThreshold: Int = 82,
+        additionalEntityNames: List<String> = emptyList()
     ): List<BankTransaction> {
         return verifiedRows.mapIndexed { idx, (raw, hasMismatch) ->
             val extractedParty = extractCounterparty(raw.description)
-            val isSelf = isSelfTransferMatch(holderName, raw.description, extractedParty, fuzzyThreshold)
+            val matchedEntity = findMatchedSelfOrSisterEntity(
+                holderName = holderName,
+                description = raw.description,
+                party = extractedParty,
+                fuzzyThreshold = fuzzyThreshold,
+                additionalEntityNames = additionalEntityNames
+            )
+            val isSelf = matchedEntity != null
 
             val category: String
             val resolvedParty: String
 
             if (isSelf) {
                 category = if (raw.signedAmount >= 0) "Transfer from Self" else "Transfer To Self"
-                resolvedParty = "Self ($holderName)"
+                resolvedParty = matchedEntity ?: "Self ($holderName)"
             } else {
                 val matchedRule = CATEGORY_RULES.firstOrNull { (_, regex) ->
                     regex.containsMatchIn(raw.description)
@@ -136,17 +152,69 @@ object FuzzyMatcherAndCategorizer {
     }
 
     /**
-     * Evaluates whether a transaction narration or extracted counterparty refers to the account holder
-     * using explicit self keywords OR RapidFuzz-equivalent token_set_ratio >= 82.
+     * Re-evaluates existing categorized transactions against optional Applicant Name and
+     * Business / Sister Company Names so internal & sister-company credits are reliably tagged
+     * even when entered after PDF parsing or when PDF header holderName was incomplete.
+     */
+    fun reapplyEntityNames(
+        transactions: List<BankTransaction>,
+        holderName: String,
+        additionalEntityNames: List<String>,
+        fuzzyThreshold: Int = 82
+    ): List<BankTransaction> {
+        if (additionalEntityNames.isEmpty() && holderName.isBlank()) return transactions
+        return transactions.map { t ->
+            if (t.isSelfTransfer) {
+                t
+            } else {
+                val matched = findMatchedSelfOrSisterEntity(
+                    holderName = holderName,
+                    description = t.description,
+                    party = t.partyName,
+                    fuzzyThreshold = fuzzyThreshold,
+                    additionalEntityNames = additionalEntityNames
+                )
+                if (matched != null) {
+                    t.copy(
+                        category = if (t.amount >= 0) "Transfer from Self" else "Transfer To Self",
+                        partyName = matched,
+                        isSelfTransfer = true
+                    )
+                } else {
+                    t
+                }
+            }
+        }
+    }
+
+    /**
+     * Evaluates whether a transaction narration or extracted counterparty refers to the account holder,
+     * applicant name, business name, or any sister/group concern using explicit keywords OR RapidFuzz
+     * equivalent token_set_ratio >= fuzzyThreshold.
      */
     fun isSelfTransferMatch(
         holderName: String,
         description: String,
         party: String,
-        fuzzyThreshold: Int = 82
-    ): Boolean {
+        fuzzyThreshold: Int = 82,
+        additionalEntityNames: List<String> = emptyList()
+    ): Boolean = findMatchedSelfOrSisterEntity(
+        holderName = holderName,
+        description = description,
+        party = party,
+        fuzzyThreshold = fuzzyThreshold,
+        additionalEntityNames = additionalEntityNames
+    ) != null
+
+    private fun findMatchedSelfOrSisterEntity(
+        holderName: String,
+        description: String,
+        party: String,
+        fuzzyThreshold: Int = 82,
+        additionalEntityNames: List<String> = emptyList()
+    ): String? {
         val descUpper = description.uppercase(Locale.ROOT)
-        // Explicit self / internal-account markers (excluding cash withdrawal by self cheque)
+        // Explicit self / internal-account / sister-concern markers (excluding cash withdrawal by self cheque)
         if ((descUpper.contains("SELF TRANSFER") ||
                 descUpper.contains("TRF TO SELF") ||
                 descUpper.contains("TRF FROM SELF") ||
@@ -157,44 +225,69 @@ object FuzzyMatcherAndCategorizer {
                 descUpper.contains("INTER ACCOUNT") ||
                 descUpper.contains("SELF CREDIT") ||
                 descUpper.contains("SWEEP IN") ||
-                descUpper.contains("AUTO SWEEP")) &&
+                descUpper.contains("AUTO SWEEP") ||
+                descUpper.contains("SISTER CONCERN") ||
+                descUpper.contains("SISTER COMPANY") ||
+                descUpper.contains("SISTER CO") ||
+                descUpper.contains("ASSOCIATE CONCERN") ||
+                descUpper.contains("ALLIED CONCERN") ||
+                descUpper.contains("GROUP COMPANY") ||
+                descUpper.contains("GROUP ENTITY")) &&
             !descUpper.contains("CASH")
         ) {
-            return true
-        }
-
-        val cleanHolder = normalizeForFuzzy(holderName)
-        val holderTokens = cleanHolder.split(" ").filter { it.length >= 2 }
-        if (holderTokens.isEmpty()) return false
-
-        // Compare against extracted counterparty first
-        if (party.isNotBlank()) {
-            val score = tokenSetRatio(cleanHolder, normalizeForFuzzy(party))
-            if (score >= fuzzyThreshold) return true
-        }
-
-        // Sliding window token check across narration segments (handles UPI/NEFT/IMPS slash-delimited chunks)
-        val segments = description.split("/", "-", ":", "|")
-            .map { normalizeForFuzzy(it) }
-            .filter { it.length >= 4 }
-
-        for (seg in segments) {
-            val score = tokenSetRatio(cleanHolder, seg)
-            if (score >= (fuzzyThreshold + 2).coerceAtMost(98)) return true
-        }
-
-        // Also check full description if holder has >= 2 distinct tokens (avoids false positives on 1-word names)
-        if (holderTokens.size >= 2) {
-            val descTokens = normalizeForFuzzy(description).split(" ").filter { it.length >= 3 }
-            var matchedHolderTokens = 0
-            for (hTok in holderTokens) {
-                val bestTokScore = descTokens.maxOfOrNull { levenshteinRatio(hTok, it) } ?: 0
-                if (bestTokScore >= fuzzyThreshold) matchedHolderTokens++
+            return if (descUpper.contains("SISTER") || descUpper.contains("ASSOCIATE") || descUpper.contains("GROUP")) {
+                "Sister Co / Internal"
+            } else {
+                "Self ($holderName)"
             }
-            if (matchedHolderTokens == holderTokens.size) return true
         }
 
-        return false
+        val candidates = buildList {
+            if (holderName.isNotBlank()) add(holderName to true)
+            additionalEntityNames.forEach { extra ->
+                if (extra.isNotBlank() && !extra.equals(holderName, ignoreCase = true)) {
+                    add(extra to false)
+                }
+            }
+        }
+
+        for ((candidateName, isPrimaryHolder) in candidates) {
+            val cleanCandidate = normalizeForFuzzy(candidateName)
+            val candTokens = cleanCandidate.split(" ").filter { it.length >= 2 }
+            if (candTokens.isEmpty()) continue
+
+            val label = if (isPrimaryHolder) {
+                "Self ($candidateName)"
+            } else {
+                "Sister Co / Self ($candidateName)"
+            }
+
+            if (party.isNotBlank()) {
+                val score = tokenSetRatio(cleanCandidate, normalizeForFuzzy(party))
+                if (score >= fuzzyThreshold) return label
+            }
+
+            val segments = description.split("/", "-", ":", "|")
+                .map { normalizeForFuzzy(it) }
+                .filter { it.length >= 4 }
+
+            for (seg in segments) {
+                val score = tokenSetRatio(cleanCandidate, seg)
+                if (score >= (fuzzyThreshold + 2).coerceAtMost(98)) return label
+            }
+
+            if (candTokens.size >= 2) {
+                val descTokens = normalizeForFuzzy(description).split(" ").filter { it.length >= 3 }
+                var matchedTokens = 0
+                for (cTok in candTokens) {
+                    val bestTokScore = descTokens.maxOfOrNull { levenshteinRatio(cTok, it) } ?: 0
+                    if (bestTokScore >= fuzzyThreshold) matchedTokens++
+                }
+                if (matchedTokens == candTokens.size) return label
+            }
+        }
+
+        return null
     }
 
     /**
@@ -308,7 +401,7 @@ object FuzzyMatcherAndCategorizer {
     }
 
     private val INTERNAL_CREDIT_REGEX = Regex(
-        """\b(SELF\s*TRANSFER|TRF\s*FROM\s*SELF|OWN\s*ACCOUNT|OWN\s*A/C|INTERNAL\s*CREDIT|INTERNAL\s*TRF|INTER\s*ACCOUNT|SELF\s*CREDIT|SWEEP\s*IN|AUTO\s*SWEEP|INTRA\s*BANK\s*SELF)\b""",
+        """\b(SELF\s*TRANSFER|TRF\s*FROM\s*SELF|OWN\s*ACCOUNT|OWN\s*A/C|INTERNAL\s*CREDIT|INTERNAL\s*TRF|INTER\s*ACCOUNT|SELF\s*CREDIT|SWEEP\s*IN|AUTO\s*SWEEP|INTRA\s*BANK\s*SELF|SISTER\s*CONCERN|SISTER\s*COMPANY|SISTER\s*CO|ASSOCIATE\s*CONCERN|ALLIED\s*CONCERN|GROUP\s*COMPANY|GROUP\s*ENTITY)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -322,11 +415,13 @@ object FuzzyMatcherAndCategorizer {
         RegexOption.IGNORE_CASE
     )
 
-    /** Identifies Internal / Self Credits (credits from own/linked accounts or internal sweeps). */
+    /** Identifies Internal / Self / Sister Company Credits (credits from own, applicant, or sister accounts). */
     fun isInternalCredit(txn: BankTransaction): Boolean {
         if (txn.amount <= 0.0) return false
         return txn.isSelfTransfer ||
             txn.category.equals("Transfer from Self", ignoreCase = true) ||
+            txn.category.contains("Sister", ignoreCase = true) ||
+            txn.partyName.contains("Sister Co", ignoreCase = true) ||
             INTERNAL_CREDIT_REGEX.containsMatchIn(txn.description)
     }
 

@@ -106,7 +106,7 @@ jobs:
         if: ${{ github.event.inputs.skip_tests != 'true' && env.GRADLE_TEST_TASKS != '' }}
         run: |
           echo "Running unit tests for auto-adopted modules: $GRADLE_TEST_TASKS"
-          $GRADLE_CMD $GRADLE_TEST_TASKS --no-daemon --no-configuration-cache --stacktrace
+          $GRADLE_CMD $GRADLE_TEST_TASKS --no-parallel --no-daemon --no-configuration-cache --stacktrace
 
       - name: Build Signed Play App Bundle (.aab) & Android APK
         env:
@@ -118,11 +118,13 @@ jobs:
           TARGET_MOD="${APP_MODULE:-:app}"
           echo "Signing mode: ${SIGNING_MODE:-unknown} | Expected cert SHA-256: ${SIGNING_CERT_SHA256:-N/A}"
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
-            echo "Building signed Play Store App Bundle (.aab) & Release APK for $TARGET_MOD..."
-            $GRADLE_CMD "${TARGET_MOD}:bundleRelease" "${TARGET_MOD}:assembleRelease" --no-daemon --no-configuration-cache --stacktrace
+            echo "Building signed Play Store App Bundle (.aab) for $TARGET_MOD..."
+            $GRADLE_CMD "${TARGET_MOD}:bundleRelease" --no-parallel --no-daemon --no-configuration-cache --stacktrace
+            echo "Building signed Release APK for $TARGET_MOD..."
+            $GRADLE_CMD "${TARGET_MOD}:assembleRelease" --no-parallel --no-daemon --no-configuration-cache --stacktrace
           else
             echo "Building signed Debug APK for $TARGET_MOD using adopted debug.keystore..."
-            $GRADLE_CMD "${TARGET_MOD}:assembleDebug" --no-daemon --no-configuration-cache --stacktrace
+            $GRADLE_CMD "${TARGET_MOD}:assembleDebug" --no-parallel --no-daemon --no-configuration-cache --stacktrace
           fi
 
       - name: Package Branded Play AAB & APK + Generate Checksums

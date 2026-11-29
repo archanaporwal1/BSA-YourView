@@ -67,12 +67,16 @@ data class CreditIntelligenceSummary(
 )
 
 /**
- * Smart Indian Banking Underwriting & Multi-Segment Credit Intelligence Engine (100% Deterministic, Offline-First).
- * Computes distinct Indian bank/NBFC eligibility programs across all 4 segments:
- *   1. Auto Loan       — Banking Surrogate (ABB coverage) + FOIR/Income Cap (60m @ 9.50%)
- *   2. Business Loan   — Banking Turnover (10–15% BTO) + ABB Surrogate (4–6x ABB) + Debt-Service Cap (36m @ 14.50%)
- *   3. Working Capital — RBI Nayak Committee / Turnover Method (20% of Annualized BTO) + OD/CC Utilization & Top-Up Check (11.50% revolving)
- *   4. Home Loan       — Long-Tenure FOIR (55–60% Net Income) + Self-Employed Banking/ABB Surrogate (240m @ 8.75%)
+ * Smart Indian Banking Underwriting & 8-Segment Credit Intelligence Engine (Deterministic Offline + Online Hybrid).
+ * Computes distinct Indian bank/NBFC eligibility programs across all 8 segments:
+ *   1. Auto Loan             — Banking Surrogate (ABB coverage) + FOIR/Income Cap (60m @ 9.50%)
+ *   2. Personal Loan         — Salaried 50–55% NTH FOIR (24x Salary Cap, 60m @ 12.25%) + Self-Employed Margin/ABB Surrogate (48m @ 13.75%)
+ *   3. Business Loan         — Banking Turnover (10–15% BTO) + ABB Surrogate (4–6x ABB) + Debt-Service Cap (36m @ 14.50%)
+ *   4. Working Capital       — RBI Nayak Committee / Turnover Method (20% of Annualized BTO) + OD/CC Utilization Check (11.50% revolving)
+ *   5. Home Loan             — Long-Tenure FOIR (55–60% Net Income) + Self-Employed Banking/ABB Surrogate (240m @ 8.75%)
+ *   6. Loan Against Property — 15-Yr Property-Backed FOIR (60–65% Income/Margin) + ABB & 35% BTO Blended Norm (180m @ 9.75%)
+ *   7. Education Loan        — Higher-Ed Co-Applicant 60% FOIR + 8x Liquid ABB + RBI Study Moratorium Check (120m @ 9.25%)
+ *   8. Equipment Loan        — MSME CAPEX Asset-DSCR (24% Margin @ 55% FOIR) + 18–22% BTO + 5.5x ABB Surrogate (60m @ 11.00%)
  */
 object CreditIntelligenceEngine {
 
@@ -222,6 +226,7 @@ object CreditIntelligenceEngine {
         val ctx = EligibilityCalculationContext(
             report = report,
             borrowerProfile = borrowerProfile,
+            businessType = report.config.businessType,
             avgMonthlyTurnover = effectiveMonthlyTurnover,
             annualizedBto = effectiveMonthlyTurnover * 12.0,
             avgMonthlySalary = avgMonthlySalary,
@@ -240,9 +245,13 @@ object CreditIntelligenceEngine {
 
         val allSegments = listOf(
             calculateAutoLoanEligibility(ctx),
+            calculatePersonalLoanEligibility(ctx),
             calculateBusinessLoanEligibility(ctx),
             calculateWorkingCapitalEligibility(ctx),
-            calculateHomeLoanEligibility(ctx)
+            calculateHomeLoanEligibility(ctx),
+            calculateLapEligibility(ctx),
+            calculateEducationLoanEligibility(ctx),
+            calculateEquipmentLoanEligibility(ctx)
         )
 
         val primarySegment = allSegments.firstOrNull { it.productType == report.config.productType }
@@ -330,6 +339,7 @@ object CreditIntelligenceEngine {
     private data class EligibilityCalculationContext(
         val report: AnalysisReport,
         val borrowerProfile: BorrowerProfileType,
+        val businessType: BusinessType,
         val avgMonthlyTurnover: Double,
         val annualizedBto: Double,
         val avgMonthlySalary: Double,
@@ -404,7 +414,9 @@ object CreditIntelligenceEngine {
     private fun calculateAutoLoanEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
         val rate = 9.50
         val tenureMonths = 60 // 5 years standard Indian auto loan
-        val maxFoirPct = 55.0
+        val baseFoirPct = 55.0
+        val maxFoirPct = (baseFoirPct + ctx.businessType.foirBonusPctForSegment(ProductType.AUTO_LOAN)).coerceIn(45.0, 65.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.AUTO_LOAN)
 
         // Path A: Income / FOIR EMI Capacity
         val incomeBase = if (ctx.borrowerProfile == BorrowerProfileType.SALARIED) {
@@ -438,8 +450,8 @@ object CreditIntelligenceEngine {
         if (ctx.borrowerProfile == BorrowerProfileType.SALARIED) {
             rawRecommended = foirLoanCap
             rawConservative = foirLoanCap * 0.85
-            rawMax = calculateMaxLoanFromEmi(((incomeBase * 0.60) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths)
-            limitingFactor = if (foirMaxEmi <= 0.0) "Existing EMIs exceed 55% FOIR cap" else "55% Net Salary FOIR (60m @ 9.50%)"
+            rawMax = calculateMaxLoanFromEmi(((incomeBase * ((maxFoirPct + 5.0).coerceAtMost(68.0) / 100.0)) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths)
+            limitingFactor = if (foirMaxEmi <= 0.0) "Existing EMIs exceed ${maxFoirPct.toInt()}% FOIR cap" else "${maxFoirPct.toInt()}% Net Salary FOIR (60m @ 9.50%)"
         } else if (hasPositiveAbb) {
             // Self-Employed Banking Surrogate: blends ABB surrogate with turnover servicing capacity
             val surrogateCapped = minOf(abbSurrogateLoan, turnoverSafeLoan)
@@ -459,9 +471,9 @@ object CreditIntelligenceEngine {
             limitingFactor = "OD/CC Account — Sized via Business Margin & Turnover FOIR"
         }
 
-        val finalConservative = roundToTenThousand(rawConservative * ctx.riskHaircutMultiplier)
-        val finalRecommended = roundToTenThousand(rawRecommended * ctx.riskHaircutMultiplier)
-        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * ctx.riskHaircutMultiplier)
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier)
         val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
         val currentSegmentFoir = if (incomeBase > 0.0) ((ctx.existingMonthlyEmi / incomeBase) * 100.0).coerceIn(0.0, 200.0) else 0.0
 
@@ -469,18 +481,22 @@ object CreditIntelligenceEngine {
 
         val breakdown = buildList {
             add("Borrower Track" to ctx.borrowerProfile.label)
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
             add("Assessed Monthly Base" to "₹${formatInr(incomeBase)}/mo")
             add("Existing Monthly EMIs" to "₹${formatInr(ctx.existingMonthlyEmi)}/mo")
             if (hasPositiveAbb) {
                 add("ABB Surrogate (ABB ÷ 1.75 EMI)" to "₹${formatInr(abbSurrogateLoan)}")
             }
-            add("FOIR Cap (55%, 60m @ 9.50%)" to "₹${formatInr(foirLoanCap)}")
+            add("FOIR Cap (${maxFoirPct.toInt()}%, 60m @ 9.50%)" to "₹${formatInr(foirLoanCap)}")
             add("Risk / Bounce Haircut" to "${ctx.haircutPercent}% (${ctx.haircutReason})")
             add("Recommended Auto Loan" to "₹${formatInr(finalRecommended)}")
         }
 
         val notes = buildList {
             add("Typically financed up to 85%–90% of On-Road / Ex-Showroom vehicle price (LTV).")
+            ctx.businessType.policyNoteFor(ProductType.AUTO_LOAN)?.let { add(it) }
             if (hasPositiveAbb) add("Banking surrogate requires ABB ≥ 1.75× proposed EMI over last 6 months.")
             if (ctx.bounceCount > 0) add("Auto financiers strictly scrutinize inward ECS/NACH bounces in last 6 months.")
         }
@@ -510,7 +526,8 @@ object CreditIntelligenceEngine {
     private fun calculateBusinessLoanEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
         val rate = 14.50
         val tenureMonths = 36 // 3 years standard Indian Unsecured BL
-        val maxFoirPct = 50.0
+        val maxFoirPct = (50.0 + ctx.businessType.foirBonusPctForSegment(ProductType.BUSINESS_LOAN)).coerceIn(45.0, 60.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.BUSINESS_LOAN)
 
         // Program 1: Banking Turnover (BTO) Method — 10% (conservative) to 15% (max) of Annualized Non-Self Credits
         val btoConservative = ctx.annualizedBto * 0.10
@@ -522,7 +539,7 @@ object CreditIntelligenceEngine {
         val abbProgramStandard = if (hasPositiveAbb) ctx.abb * 4.5 else 0.0
         val abbProgramMax = if (hasPositiveAbb) ctx.abb * 6.0 else 0.0
 
-        // Program 3: Debt-Servicing Cap (Total EMI <= 20% of Gross Monthly Business Inflow or 50% of est. net margin)
+        // Program 3: Debt-Servicing Cap (Total EMI <= 20% of Gross Monthly Business Inflow or FOIR% of est. net margin)
         val servicingBase = maxOf(ctx.estimatedNetMonthlyIncome, ctx.avgMonthlyTurnover * 0.18)
         val maxTotalEmiAllowed = servicingBase * (maxFoirPct / 100.0)
         // Also ensure total EMI doesn't exceed 22% of gross monthly business credits
@@ -565,9 +582,9 @@ object CreditIntelligenceEngine {
 
         // Unsecured BL requires extra caution on bounces (>=3 bounces usually rejected by NBFCs)
         val blBounceExtraPenalty = if (ctx.bounceCount >= 3) 0.5 else 1.0
-        val finalConservative = roundToTenThousand(rawConservative * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
-        val finalRecommended = roundToTenThousand(rawRecommended * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
-        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier * blBounceExtraPenalty)
         val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
         val currentSegmentFoir = if (servicingBase > 0.0) ((ctx.existingMonthlyObligations / servicingBase) * 100.0).coerceIn(0.0, 200.0) else 0.0
 
@@ -578,6 +595,9 @@ object CreditIntelligenceEngine {
 
         val breakdown = buildList {
             add("Annualized Business Credits (BTO)" to "₹${formatInr(ctx.annualizedBto)}/yr")
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
             add("BTO Program (10%–15% BTO)" to "₹${formatInr(btoConservative)} – ₹${formatInr(btoMax)}")
             if (hasPositiveAbb) {
                 add("ABB Surrogate (4.5×–6× ABB)" to "₹${formatInr(abbProgramStandard)} – ₹${formatInr(abbProgramMax)}")
@@ -589,6 +609,7 @@ object CreditIntelligenceEngine {
 
         val notes = buildList {
             add("Unsecured MSME Business Loans (36m @ ~14.5% p.a.) typically cap at 10%–15% of banking turnover.")
+            ctx.businessType.policyNoteFor(ProductType.BUSINESS_LOAN)?.let { add(it) }
             if (ctx.cashDepPct > 30.0) add("Cash turnover (${formatPct(ctx.cashDepPct)}) attracts higher scrutiny — GST/ITR corroboration advised.")
             if (ctx.bounceCount >= 3) add("3+ inward bounces typically trigger automatic rejection under unsecured BL policy.")
         }
@@ -619,6 +640,7 @@ object CreditIntelligenceEngine {
         val rate = 11.50
         val tenureMonths = 12 // Annual renewal revolving OD/CC facility
         val maxFoirPct = 50.0
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.WORKING_CAPITAL)
 
         // RBI Nayak Committee / Turnover Method:
         // Total Working Capital Req = 25% of Annual BTO; Bank MPBF (OD/CC Limit) = 20% of Annual BTO (5% borrower NWC)
@@ -637,9 +659,9 @@ object CreditIntelligenceEngine {
             else -> 1.0
         }
 
-        val finalConservative = roundToTenThousand(rawConservative * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
-        val finalRecommended = roundToTenThousand(rawRecommended * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
-        val finalMax = roundToTenThousand(rawMax * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
+        val finalMax = roundToTenThousand(rawMax * entityMultiplier * ctx.riskHaircutMultiplier * odDisciplineMultiplier)
 
         val incrementalEnhancement = if (existingLimit > 0.0) {
             (finalRecommended - existingLimit).coerceAtLeast(0.0)
@@ -667,6 +689,9 @@ object CreditIntelligenceEngine {
 
         val breakdown = buildList {
             add("Annualized Non-Self Credits (BTO)" to "₹${formatInr(ctx.annualizedBto)}/yr")
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
             add("RBI Nayak Norm (20% of BTO)" to "₹${formatInr(rawRecommended)}")
             add("Conservative – Peak Band (15%–25%)" to "₹${formatInr(finalConservative)} – ₹${formatInr(finalMax)}")
             if (existingLimit > 0.0) {
@@ -680,6 +705,7 @@ object CreditIntelligenceEngine {
 
         val notes = buildList {
             add("Based on RBI Turnover Method: Bank WC Finance = 20% of Annualized Business Turnover (5% borrower margin).")
+            ctx.businessType.policyNoteFor(ProductType.WORKING_CAPITAL)?.let { add(it) }
             if (existingLimit > 0.0 && creditSummationRatio < 4.0) {
                 add("Credit summation (${String.format(Locale.ROOT, "%.1fx", creditSummationRatio)}) is below 4× of existing limit — verify routing of full sales.")
             }
@@ -715,7 +741,9 @@ object CreditIntelligenceEngine {
 
         val isSalaried = ctx.borrowerProfile == BorrowerProfileType.SALARIED
         val netMonthlyIncome = ctx.estimatedNetMonthlyIncome
-        val maxFoirPct = if (netMonthlyIncome >= 100000.0) 60.0 else 55.0
+        val baseFoirPct = if (netMonthlyIncome >= 100000.0) 60.0 else 55.0
+        val maxFoirPct = (baseFoirPct + ctx.businessType.foirBonusPctForSegment(ProductType.HOME_LOAN)).coerceIn(50.0, 68.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.HOME_LOAN)
 
         // Path A: Standard Long-Tenure FOIR Program
         val foirMaxEmi = ((netMonthlyIncome * (maxFoirPct / 100.0)) - ctx.existingMonthlyEmi).coerceAtLeast(0.0)
@@ -741,7 +769,7 @@ object CreditIntelligenceEngine {
             val cappedFoir = minOf(foirLoan, incomeMultiplierCap)
             rawRecommended = cappedFoir
             rawConservative = cappedFoir * 0.85
-            rawMax = minOf(calculateMaxLoanFromEmi(((netMonthlyIncome * 0.65) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths), incomeMultiplierCap * 1.1)
+            rawMax = minOf(calculateMaxLoanFromEmi(((netMonthlyIncome * ((maxFoirPct + 5.0).coerceAtMost(70.0) / 100.0)) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths), incomeMultiplierCap * 1.1)
             limitingFactor = if (foirMaxEmi <= 0.0) {
                 "Existing EMIs exhaust ${maxFoirPct.toInt()}% Net Salary FOIR"
             } else {
@@ -760,13 +788,13 @@ object CreditIntelligenceEngine {
         } else {
             rawConservative = foirLoan * 0.85
             rawRecommended = foirLoan
-            rawMax = calculateMaxLoanFromEmi(((netMonthlyIncome * 0.65) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths)
+            rawMax = calculateMaxLoanFromEmi(((netMonthlyIncome * ((maxFoirPct + 5.0).coerceAtMost(70.0) / 100.0)) - ctx.existingMonthlyEmi).coerceAtLeast(0.0), rate, tenureMonths)
             limitingFactor = "${maxFoirPct.toInt()}% Est. Net Business Margin FOIR (20 yrs @ 8.75%)"
         }
 
-        val finalConservative = roundToTenThousand(rawConservative * ctx.riskHaircutMultiplier)
-        val finalRecommended = roundToTenThousand(rawRecommended * ctx.riskHaircutMultiplier)
-        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * ctx.riskHaircutMultiplier)
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier)
         val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
         val currentSegmentFoir = if (netMonthlyIncome > 0.0) ((ctx.existingMonthlyEmi / netMonthlyIncome) * 100.0).coerceIn(0.0, 200.0) else 0.0
 
@@ -774,6 +802,9 @@ object CreditIntelligenceEngine {
 
         val breakdown = buildList {
             add("Borrower Track" to ctx.borrowerProfile.label)
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
             add(
                 (if (isSalaried) "Avg Monthly Net Salary" else "Est. Net Monthly Income (18% BTO)") to
                     "₹${formatInr(netMonthlyIncome)}/mo"
@@ -789,6 +820,7 @@ object CreditIntelligenceEngine {
 
         val notes = buildList {
             add("Calculated at 8.75% p.a. over 20 years; final sanction subject to RBI LTV norms (75%–80% of property value).")
+            ctx.businessType.policyNoteFor(ProductType.HOME_LOAN)?.let { add(it) }
             if (!isSalaried) add("Self-employed applicants can combine Banking Surrogate with 2-year ITR/CA-certified financials to enhance eligibility.")
             add("Adding an earning co-applicant directly increases eligible FOIR income base.")
         }
@@ -796,6 +828,369 @@ object CreditIntelligenceEngine {
         return SegmentEligibilityResult(
             productType = ProductType.HOME_LOAN,
             programName = if (isSalaried) "20-Yr Net Salary FOIR" else "20-Yr Margin FOIR + ABB Surrogate",
+            status = status,
+            conservativeAmount = finalConservative,
+            recommendedAmount = finalRecommended,
+            maxEligibleAmount = finalMax,
+            maxMonthlyServicing = maxServicingEmi,
+            isRevolvingFacility = false,
+            benchmarkRatePct = rate,
+            benchmarkTenureMonths = tenureMonths,
+            maxAllowedFoirPct = maxFoirPct,
+            currentFoirPct = currentSegmentFoir,
+            limitingFactor = limitingFactor,
+            breakdownRows = breakdown,
+            policyNotes = notes
+        )
+    }
+
+    // =========================================================================
+    // 5. PERSONAL LOAN ELIGIBILITY (Salaried 50–55% FOIR / 24x NTH + SE Surrogate)
+    // =========================================================================
+    private fun calculatePersonalLoanEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
+        val isSalaried = ctx.borrowerProfile == BorrowerProfileType.SALARIED
+        val rate = if (isSalaried) 12.25 else 13.75
+        val tenureMonths = if (isSalaried) 60 else 48
+
+        val netMonthlyIncome = if (isSalaried) {
+            ctx.avgMonthlySalary
+        } else {
+            ctx.avgMonthlyTurnover * 0.20
+        }
+        val maxFoirPct = when {
+            isSalaried && netMonthlyIncome >= 75000.0 -> 55.0
+            isSalaried -> 50.0
+            else -> 50.0
+        }
+
+        // Factor in Credit Card minimum/repayment load explicitly for Unsecured Personal Loan
+        val avgMonthlyCcSpend = if (ctx.report.monthlyMetrics.isNotEmpty()) {
+            ctx.report.monthlyMetrics.sumOf { it.creditCardPayments } / ctx.report.monthlyMetrics.size.coerceAtLeast(1)
+        } else 0.0
+        val effectiveObligations = ctx.existingMonthlyEmi + (avgMonthlyCcSpend * 0.05)
+
+        val foirMaxEmi = ((netMonthlyIncome * (maxFoirPct / 100.0)) - effectiveObligations).coerceAtLeast(0.0)
+        val foirLoanCap = calculateMaxLoanFromEmi(foirMaxEmi, rate, tenureMonths)
+
+        val hasPositiveAbb = ctx.abb > 0.0 && ctx.report.config.facilityType == FacilityType.NONE
+        val abbCap = if (hasPositiveAbb) ctx.abb * 4.5 else 0.0
+        val nthMultiplierCap = if (isSalaried) netMonthlyIncome * 24.0 else ctx.annualizedBto * 0.14
+
+        val rawConservative: Double
+        val rawRecommended: Double
+        val rawMax: Double
+        val limitingFactor: String
+
+        if (isSalaried) {
+            val capped = minOf(foirLoanCap, nthMultiplierCap).coerceAtMost(4_000_000.0)
+            rawRecommended = capped
+            rawConservative = capped * 0.80
+            rawMax = minOf(
+                calculateMaxLoanFromEmi(((netMonthlyIncome * 0.60) - effectiveObligations).coerceAtLeast(0.0), rate, tenureMonths),
+                netMonthlyIncome * 28.0
+            ).coerceAtMost(4_500_000.0)
+            limitingFactor = when {
+                ctx.avgMonthlySalary < 20000.0 -> "Minimum ₹20,000/mo Net Take-Home Salary norm"
+                foirMaxEmi <= 0.0 -> "Existing EMIs + CC obligations exhaust ${maxFoirPct.toInt()}% FOIR"
+                foirLoanCap > nthMultiplierCap -> "24× Net Monthly Salary Multiplier Cap"
+                else -> "${maxFoirPct.toInt()}% NTH FOIR (${tenureMonths}m @ 12.25%)"
+            }
+        } else {
+            val surrogateUpper = maxOf(foirLoanCap, abbCap)
+            val capped = minOf(surrogateUpper, nthMultiplierCap.coerceAtLeast(abbCap * 0.85)).coerceAtMost(3_000_000.0)
+            rawRecommended = minOf(foirLoanCap.takeIf { it > 0 } ?: capped, capped)
+            rawConservative = rawRecommended * 0.78
+            rawMax = capped * 1.10
+            limitingFactor = when {
+                ctx.annualizedBto <= 0.0 && !hasPositiveAbb -> "Insufficient banking surplus for unsecured PL"
+                foirMaxEmi <= 0.0 -> "Existing EMIs exhaust 50% Self-Employed margin FOIR"
+                else -> "Self-Employed 20% Margin + 4.5× ABB Surrogate"
+            }
+        }
+
+        val plBouncePenalty = when {
+            ctx.bounceCount >= 2 -> 0.40
+            ctx.bounceCount == 1 -> 0.85
+            else -> 1.0
+        }
+        val finalConservative = roundToTenThousand(rawConservative * ctx.riskHaircutMultiplier * plBouncePenalty)
+        val finalRecommended = roundToTenThousand(rawRecommended * ctx.riskHaircutMultiplier * plBouncePenalty)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * ctx.riskHaircutMultiplier * plBouncePenalty)
+        val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
+        val currentSegmentFoir = if (netMonthlyIncome > 0.0) ((effectiveObligations / netMonthlyIncome) * 100.0).coerceIn(0.0, 200.0) else 0.0
+
+        val status = when {
+            ctx.bounceCount >= 2 -> EligibilityStatus.INELIGIBLE
+            isSalaried && ctx.avgMonthlySalary < 15000.0 -> EligibilityStatus.INELIGIBLE
+            else -> resolveEligibilityStatus(ctx, finalRecommended, minViableLoan = 50000.0)
+        }
+
+        val breakdown = buildList {
+            add("Borrower Track" to ctx.borrowerProfile.label)
+            add((if (isSalaried) "Net Take-Home Salary" else "Assessed Margin (20% BTO)") to "₹${formatInr(netMonthlyIncome)}/mo")
+            add("EMIs + 5% CC Burden" to "₹${formatInr(effectiveObligations)}/mo")
+            add("FOIR Cap (${maxFoirPct.toInt()}%, ${tenureMonths}m @ $rate%)" to "₹${formatInr(foirLoanCap)}")
+            if (isSalaried) add("Multiplier Ceiling (24× NTH)" to "₹${formatInr(nthMultiplierCap)}")
+            else if (hasPositiveAbb) add("ABB Surrogate (4.5× ABB)" to "₹${formatInr(abbCap)}")
+            add("Risk / Bounce Haircut" to "${ctx.haircutPercent}% (${ctx.haircutReason})")
+            add("Recommended Personal Loan" to "₹${formatInr(finalRecommended)}")
+        }
+
+        val notes = buildList {
+            add("Clean unsecured Personal Loan without collateral; strict zero-bounce expectation over last 6 months.")
+            if (avgMonthlyCcSpend > 25000.0) add("High monthly Credit Card outflow (₹${formatInr(avgMonthlyCcSpend)}/mo) factored at 5% obligation weight.")
+            if (ctx.bounceCount >= 2) add("2+ inward returns trigger automatic Personal Loan policy decline across Tier-1 banks/NBFCs.")
+        }
+
+        return SegmentEligibilityResult(
+            productType = ProductType.PERSONAL_LOAN,
+            programName = if (isSalaried) "Salaried NTH FOIR (24× Cap)" else "Self-Employed Margin + ABB Surrogate",
+            status = status,
+            conservativeAmount = finalConservative,
+            recommendedAmount = finalRecommended,
+            maxEligibleAmount = finalMax,
+            maxMonthlyServicing = maxServicingEmi,
+            isRevolvingFacility = false,
+            benchmarkRatePct = rate,
+            benchmarkTenureMonths = tenureMonths,
+            maxAllowedFoirPct = maxFoirPct,
+            currentFoirPct = currentSegmentFoir,
+            limitingFactor = limitingFactor,
+            breakdownRows = breakdown,
+            policyNotes = notes
+        )
+    }
+
+    // =========================================================================
+    // 6. LOAN AGAINST PROPERTY (LAP) — 15-Yr Secured Cash-Flow + ABB Program
+    // =========================================================================
+    private fun calculateLapEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
+        val rate = 9.75
+        val tenureMonths = 180 // 15 years standard Indian LAP
+        val isSalaried = ctx.borrowerProfile == BorrowerProfileType.SALARIED
+        val assessedMonthlyIncome = if (isSalaried) ctx.avgMonthlySalary else maxOf(ctx.estimatedNetMonthlyIncome, ctx.avgMonthlyTurnover * 0.22)
+        val baseFoirPct = if (assessedMonthlyIncome >= 100000.0) 65.0 else 60.0
+        val maxFoirPct = (baseFoirPct + ctx.businessType.foirBonusPctForSegment(ProductType.LOAN_AGAINST_PROPERTY)).coerceIn(52.0, 72.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.LOAN_AGAINST_PROPERTY)
+
+        val foirMaxEmi = ((assessedMonthlyIncome * (maxFoirPct / 100.0)) - ctx.existingMonthlyObligations).coerceAtLeast(0.0)
+        val foirLoan = calculateMaxLoanFromEmi(foirMaxEmi, rate, tenureMonths)
+
+        val hasPositiveAbb = ctx.abb > 0.0 && ctx.report.config.facilityType == FacilityType.NONE
+        val abbSurrogate = if (hasPositiveAbb) ctx.abb * 10.0 else 0.0
+        val btoSurrogate = ctx.annualizedBto * 0.35
+
+        val rawConservative: Double
+        val rawRecommended: Double
+        val rawMax: Double
+        val limitingFactor: String
+
+        if (isSalaried) {
+            rawRecommended = foirLoan
+            rawConservative = foirLoan * 0.85
+            rawMax = calculateMaxLoanFromEmi(((assessedMonthlyIncome * ((maxFoirPct + 5.0).coerceAtMost(75.0) / 100.0)) - ctx.existingMonthlyObligations).coerceAtLeast(0.0), rate, tenureMonths)
+            limitingFactor = if (foirMaxEmi <= 0.0) "Existing EMIs exhaust ${maxFoirPct.toInt()}% Income FOIR" else "${maxFoirPct.toInt()}% Net Income FOIR (15 yrs @ 9.75%)"
+        } else {
+            val blended = maxOf(foirLoan, minOf(btoSurrogate, maxOf(abbSurrogate, foirLoan * 1.15)))
+            rawRecommended = (foirLoan * 0.50 + blended * 0.50).coerceAtLeast(foirLoan)
+            rawConservative = minOf(foirLoan.takeIf { it > 0 } ?: (blended * 0.75), rawRecommended * 0.82)
+            rawMax = maxOf(blended, foirLoan * 1.15)
+            limitingFactor = when {
+                rawRecommended <= 0.0 -> "Insufficient Net Margin & BTO for LAP servicing"
+                btoSurrogate < abbSurrogate -> "35% Annual BTO + 15-Yr Debt Service Cap"
+                else -> "Self-Employed LAP FOIR (${maxFoirPct.toInt()}%) + 10× ABB"
+            }
+        }
+
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier)
+        val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
+        val currentSegmentFoir = if (assessedMonthlyIncome > 0.0) ((ctx.existingMonthlyObligations / assessedMonthlyIncome) * 100.0).coerceIn(0.0, 200.0) else 0.0
+
+        val status = resolveEligibilityStatus(ctx, finalRecommended, minViableLoan = 500000.0)
+
+        val breakdown = buildList {
+            add("Borrower Track" to ctx.borrowerProfile.label)
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
+            add((if (isSalaried) "Net Salary Base" else "Assessed Income (22% BTO)") to "₹${formatInr(assessedMonthlyIncome)}/mo")
+            add("Existing EMIs + OD Int." to "₹${formatInr(ctx.existingMonthlyObligations)}/mo")
+            add("FOIR Cap (${maxFoirPct.toInt()}%, 180m @ 9.75%)" to "₹${formatInr(foirLoan)}")
+            if (!isSalaried) {
+                add("35% BTO Collateral Surrogate" to "₹${formatInr(btoSurrogate)}")
+                if (hasPositiveAbb) add("10× ABB Liquidity Buffer" to "₹${formatInr(abbSurrogate)}")
+            }
+            add("Risk Haircut" to "${ctx.haircutPercent}% (${ctx.haircutReason})")
+            add("Recommended LAP Limit" to "₹${formatInr(finalRecommended)}")
+        }
+
+        val notes = buildList {
+            add("Secured Mortgage / LAP assessed for 15 yrs @ 9.75% p.a.; actual sanction capped at 60%–70% Property Market Value (LTV).")
+            ctx.businessType.policyNoteFor(ProductType.LOAN_AGAINST_PROPERTY)?.let { add(it) }
+            add("Clean marketable title, technical valuation & zero SARFAESI/encumbrance required at sanction.")
+        }
+
+        return SegmentEligibilityResult(
+            productType = ProductType.LOAN_AGAINST_PROPERTY,
+            programName = if (isSalaried) "15-Yr Salaried Mortgage FOIR" else "15-Yr LAP (Cash-Flow + 35% BTO)",
+            status = status,
+            conservativeAmount = finalConservative,
+            recommendedAmount = finalRecommended,
+            maxEligibleAmount = finalMax,
+            maxMonthlyServicing = maxServicingEmi,
+            isRevolvingFacility = false,
+            benchmarkRatePct = rate,
+            benchmarkTenureMonths = tenureMonths,
+            maxAllowedFoirPct = maxFoirPct,
+            currentFoirPct = currentSegmentFoir,
+            limitingFactor = limitingFactor,
+            breakdownRows = breakdown,
+            policyNotes = notes
+        )
+    }
+
+    // =========================================================================
+    // 7. EDUCATION LOAN — Co-Applicant Income + Liquid ABB Surrogate
+    // =========================================================================
+    private fun calculateEducationLoanEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
+        val rate = 9.25
+        val tenureMonths = 120 // 10 years post-moratorium repayment
+        val isSalaried = ctx.borrowerProfile == BorrowerProfileType.SALARIED
+        val coApplicantIncome = if (isSalaried) ctx.avgMonthlySalary else maxOf(ctx.estimatedNetMonthlyIncome, ctx.avgMonthlyTurnover * 0.22)
+        val maxFoirPct = (60.0 + ctx.businessType.foirBonusPctForSegment(ProductType.EDUCATION_LOAN)).coerceIn(52.0, 68.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.EDUCATION_LOAN)
+
+        val foirMaxEmi = ((coApplicantIncome * (maxFoirPct / 100.0)) - ctx.existingMonthlyEmi).coerceAtLeast(0.0)
+        val foirLoan = calculateMaxLoanFromEmi(foirMaxEmi, rate, tenureMonths)
+        val hasPositiveAbb = ctx.abb > 0.0 && ctx.report.config.facilityType == FacilityType.NONE
+        val liquidAbbCover = if (hasPositiveAbb) ctx.abb * 8.0 else 0.0
+
+        val rawRecommended = maxOf(foirLoan, liquidAbbCover * 0.75)
+        val rawConservative = minOf(foirLoan.takeIf { it > 0 } ?: (liquidAbbCover * 0.65), rawRecommended * 0.80)
+        val rawMax = maxOf(foirLoan * 1.15, liquidAbbCover)
+
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier)
+        val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
+        val currentSegmentFoir = if (coApplicantIncome > 0.0) ((ctx.existingMonthlyEmi / coApplicantIncome) * 100.0).coerceIn(0.0, 200.0) else 0.0
+
+        val status = resolveEligibilityStatus(ctx, finalRecommended, minViableLoan = 200000.0)
+        val limitingFactor = when {
+            finalRecommended <= 0.0 -> "Co-applicant income / liquid ABB insufficient for education EMI"
+            liquidAbbCover * 0.75 > foirLoan -> "8× Co-Applicant Liquid ABB Coverage"
+            else -> "${maxFoirPct.toInt()}% Co-Applicant FOIR (120m @ 9.25%)"
+        }
+
+        val breakdown = buildList {
+            add("Co-Applicant Profile" to ctx.borrowerProfile.label)
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
+            add("Co-Applicant Monthly Base" to "₹${formatInr(coApplicantIncome)}/mo")
+            add("Existing Co-Applicant EMIs" to "₹${formatInr(ctx.existingMonthlyEmi)}/mo")
+            add("10-Yr FOIR Capacity (${maxFoirPct.toInt()}%)" to "₹${formatInr(foirLoan)}")
+            if (hasPositiveAbb) add("Liquid ABB Buffer (8× ABB)" to "₹${formatInr(liquidAbbCover)}")
+            add("Risk / Conduct Haircut" to "${ctx.haircutPercent}% (${ctx.haircutReason})")
+            add("Recommended Education Loan" to "₹${formatInr(finalRecommended)}")
+        }
+
+        val notes = buildList {
+            add("RBI IBA Model Education Loan: Non-collateral up to ₹7.5L (credit guarantee); >₹7.5L requires tangible collateral or prime co-borrower.")
+            ctx.businessType.policyNoteFor(ProductType.EDUCATION_LOAN)?.let { add(it) }
+            add("Study-period moratorium (Course + 6–12 months) improves post-graduation DSCR for premier domestic/abroad admits.")
+        }
+
+        return SegmentEligibilityResult(
+            productType = ProductType.EDUCATION_LOAN,
+            programName = "Co-Applicant ${maxFoirPct.toInt()}% FOIR + Moratorium",
+            status = status,
+            conservativeAmount = finalConservative,
+            recommendedAmount = finalRecommended,
+            maxEligibleAmount = finalMax,
+            maxMonthlyServicing = maxServicingEmi,
+            isRevolvingFacility = false,
+            benchmarkRatePct = rate,
+            benchmarkTenureMonths = tenureMonths,
+            maxAllowedFoirPct = maxFoirPct,
+            currentFoirPct = currentSegmentFoir,
+            limitingFactor = limitingFactor,
+            breakdownRows = breakdown,
+            policyNotes = notes
+        )
+    }
+
+    // =========================================================================
+    // 8. EQUIPMENT / MACHINERY LOAN — MSME CAPEX Asset-Backed (60m @ 11.00%)
+    // =========================================================================
+    private fun calculateEquipmentLoanEligibility(ctx: EligibilityCalculationContext): SegmentEligibilityResult {
+        val rate = 11.00
+        val tenureMonths = 60 // 5 years standard machinery/medical/construction equipment loan
+        val maxFoirPct = (55.0 + ctx.businessType.foirBonusPctForSegment(ProductType.EQUIPMENT_LOAN)).coerceIn(48.0, 65.0)
+        val entityMultiplier = ctx.businessType.multiplierForSegment(ProductType.EQUIPMENT_LOAN)
+
+        val btoCap = ctx.annualizedBto * 0.18
+        val btoMax = ctx.annualizedBto * 0.22
+        val hasPositiveAbb = ctx.abb > 0.0 && ctx.report.config.facilityType == FacilityType.NONE
+        val abbSurrogate = if (hasPositiveAbb) ctx.abb * 5.5 else 0.0
+
+        val assessedMargin = maxOf(ctx.estimatedNetMonthlyIncome, ctx.avgMonthlyTurnover * 0.24)
+        val capexFoirEmi = ((assessedMargin * (maxFoirPct / 100.0)) - ctx.existingMonthlyObligations).coerceAtLeast(0.0)
+        val capexDscrLoan = calculateMaxLoanFromEmi(capexFoirEmi, rate, tenureMonths)
+
+        val rawRecommended: Double
+        val rawConservative: Double
+        val rawMax: Double
+        val limitingFactor: String
+
+        if (ctx.annualizedBto <= 0.0 && !hasPositiveAbb) {
+            rawRecommended = 0.0
+            rawConservative = 0.0
+            rawMax = 0.0
+            limitingFactor = "No business cash-flow for equipment CAPEX underwriting"
+        } else {
+            val commercialCeiling = maxOf(btoCap, abbSurrogate)
+            rawRecommended = minOf(commercialCeiling, capexDscrLoan.coerceAtLeast(btoCap * 0.70))
+            rawConservative = minOf(btoCap * 0.78, rawRecommended * 0.82)
+            rawMax = minOf(maxOf(btoMax, abbSurrogate * 1.15), capexDscrLoan * 1.15)
+            limitingFactor = when {
+                capexDscrLoan < btoCap -> "Existing EMI & OD Servicing Headroom"
+                btoCap <= abbSurrogate -> "18% BTO CAPEX Machine-Funding Norm"
+                else -> "5.5× ABB + Hypothecation DSCR"
+            }
+        }
+
+        val finalConservative = roundToTenThousand(rawConservative * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalRecommended = roundToTenThousand(rawRecommended * entityMultiplier * ctx.riskHaircutMultiplier)
+        val finalMax = roundToTenThousand(maxOf(rawMax, rawRecommended) * entityMultiplier * ctx.riskHaircutMultiplier)
+        val maxServicingEmi = calculateMonthlyEmi(finalRecommended, rate, tenureMonths)
+        val currentSegmentFoir = if (assessedMargin > 0.0) ((ctx.existingMonthlyObligations / assessedMargin) * 100.0).coerceIn(0.0, 200.0) else 0.0
+
+        val status = resolveEligibilityStatus(ctx, finalRecommended, minViableLoan = 250000.0)
+
+        val breakdown = buildList {
+            add("Annualized Business Credits (BTO)" to "₹${formatInr(ctx.annualizedBto)}/yr")
+            if (ctx.businessType != BusinessType.UNSPECIFIED) {
+                add("Business Type (${ctx.businessType.shortLabel})" to String.format(Locale.ROOT, "%.2fx entity weight", entityMultiplier))
+            }
+            add("18%–22% BTO CAPEX Band" to "₹${formatInr(btoCap)} – ₹${formatInr(btoMax)}")
+            if (hasPositiveAbb) add("5.5× ABB Surrogate" to "₹${formatInr(abbSurrogate)}")
+            add("CAPEX DSCR Cap (60m @ 11.0%)" to "₹${formatInr(capexDscrLoan)}")
+            add("Risk / Conduct Haircut" to "${ctx.haircutPercent}% (${ctx.haircutReason})")
+            add("Recommended Equipment Loan" to "₹${formatInr(finalRecommended)}")
+        }
+
+        val notes = buildList {
+            add("Asset-backed Machinery / Medical / Commercial Equipment loan (up to 80%–85% OEM proforma invoice LTV).")
+            ctx.businessType.policyNoteFor(ProductType.EQUIPMENT_LOAN)?.let { add(it) }
+            add("Eligible for CGTMSE / Sidbi MSME machinery scheme benefit when hypothecated to lender.")
+        }
+
+        return SegmentEligibilityResult(
+            productType = ProductType.EQUIPMENT_LOAN,
+            programName = "MSME CAPEX (18% BTO + Asset DSCR)",
             status = status,
             conservativeAmount = finalConservative,
             recommendedAmount = finalRecommended,
@@ -859,7 +1254,7 @@ object CreditIntelligenceEngine {
 
     /**
      * Generates a concise, executive WhatsApp/Email/LOS credit underwriting memo branded for YourView,
-     * including all 4 segment eligibility bands (Auto Loan, Business Loan, Working Capital, Home Loan).
+     * including all 8 segment eligibility bands + Processing Mode (Offline vs Online Hybrid) transparency.
      */
     fun buildExecutiveBriefText(
         report: AnalysisReport,
@@ -868,18 +1263,29 @@ object CreditIntelligenceEngine {
     ): String {
         val risk = FraudScreeningService.computeRiskSummary(report.fraudIndicators)
         val deep = DeepUnderwritingAnalytics.analyze(report)
+        val rankOne = RankOneUnderwritingEngine.analyze(report, intel, deep)
         val camEval = camProfile?.let { UnderwriterCamEvaluator.evaluate(report, intel, deep, it) }
+        val oe = report.onlineEnrichment
         return buildString {
             appendLine("BSA-YourView | 360° CREDIT UNDERWRITING BRIEF")
             appendLine("Powered by YourView (yourview.in)")
             appendLine("----------------------------------------")
             appendLine("Applicant ID: ${report.config.applicantId}")
+            if (report.config.applicantName.isNotBlank() || report.config.businessName.isNotBlank()) {
+                val appLabel = report.config.applicantName.ifBlank { report.metadata.holderName }
+                val bizLabel = report.config.businessName.takeIf { it.isNotBlank() }?.let { " | Business/Sister: $it" } ?: ""
+                appendLine("Applicant / Entity: $appLabel$bizLabel")
+            }
+            if (report.config.businessType != BusinessType.UNSPECIFIED) {
+                appendLine("Business Type: ${report.config.businessType.label} (${report.config.businessType.policySummary})")
+            }
             appendLine("Holder: ${report.metadata.holderName} (${intel.borrowerProfile.label})")
             appendLine("Bank: ${report.metadata.bankName} | A/c: ${report.metadata.accountNumber}")
             appendLine("IFSC: ${report.metadata.ifscCode} | Facility: ${report.config.facilityType.label}")
             appendLine("Period: ${report.metadata.statementPeriod} (${report.transactions.size} txns)")
+            appendLine("Engine Mode: ${oe.modeLabel}")
             appendLine()
-            appendLine("VERDICT: ${intel.verdict.label} (Bank Score: ${intel.creditHealthScore}/100${camEval?.let { " | 360° CAM: ${it.compositeCamScore}/100" } ?: ""})")
+            appendLine("VERDICT: ${intel.verdict.label} (Bank Score: ${intel.creditHealthScore}/100 | Forensic Audit: ${rankOne.forensicReadinessScore}/100${camEval?.let { " | 360° CAM: ${it.compositeCamScore}/100" } ?: ""})")
             appendLine("Forensic ePDF: ${report.overallForensicStatus.label} | Risk Tier: ${risk.riskTier.label} (${risk.flaggedCount}/10 flags)")
             appendLine()
             appendLine("KEY BANKING & TRANSACTION METRICS:")
@@ -887,15 +1293,32 @@ object CreditIntelligenceEngine {
             appendLine("• Internal / Self Credits: ₹${formatInr(deep.internalTransfers.internalSelfCredits)} (Inflation: ${formatPct(deep.internalTransfers.creditInflationPercent)})")
             appendLine("• Total Debits: ₹${formatInr(report.totalOutflow)} | Digital Ratio: ${formatPct(deep.channelsAndCash.digitalBankingRatioPct)}")
             appendLine("• Avg Monthly Business Inflow: ₹${formatInr(intel.avgMonthlyBusinessCredits)}")
-            appendLine("• Checkpoint ABB (2/10/20/End): ₹${formatInr(intel.avgBankBalanceAbb)}")
+            appendLine("• Checkpoint ABB (2/10/20/End): ₹${formatInr(intel.avgBankBalanceAbb)} | Core Median Bal: ₹${formatInr(rankOne.cashFlow.coreOperatingBalance)}")
             appendLine("• Monthly EMI Track: ₹${formatInr(intel.avgMonthlyEmiObligation)} (${report.loanTrack.size} loan(s))")
             appendLine("• FOIR: ${formatPct(intel.foirPercent)} | Cash Dependency: ${formatPct(intel.cashDependencyPercent)}")
             appendLine("• Bounces / Returns: ${deep.bounces.totalBounceCount} (${formatPct(deep.bounces.bounceRatePercent)} rate | ${deep.bounces.emiTrackRating})")
             if (report.config.facilityType != FacilityType.NONE) {
                 appendLine("• Peak ${report.config.facilityType.code} Utilization: ${formatPct(report.peakOdUtilizationPct)} (₹${formatInr(report.peakOdUtilizationAmt)} on ${report.peakOdUtilizationDate})")
             }
+            if (oe.usedOnlineBoost && oe.offlineVsOnlineDiff != null) {
+                val diff = oe.offlineVsOnlineDiff
+                appendLine()
+                appendLine("OFFLINE BASELINE VS ONLINE HYBRID ACCURACY DIFF:")
+                appendLine("• Ambiguous 'Others' Reduced: ${diff.offlineOthersCount} -> ${diff.onlineOthersCount} txns")
+                appendLine("• Parties Identified: ${diff.offlineIdentifiedPartiesCount} -> ${diff.onlineIdentifiedPartiesCount} txns")
+                appendLine("• Bank Holidays Verified: ${oe.verifiedHolidayCount} (${oe.verifiedBranchState.ifBlank { "National" }}) | Holiday Flags: ${diff.offlineHolidayFlaggedCount} -> ${diff.onlineHolidayFlaggedCount}")
+                if (oe.deepCashflowDiagnosis.isNotBlank()) {
+                    appendLine("• Deep AI Sector (${oe.deepSectorClassification.ifBlank { "General" }}, ${oe.deepConfidenceLevel}): ${oe.deepCashflowDiagnosis}")
+                }
+            }
             appendLine()
-            appendLine("4-SEGMENT LOAN ELIGIBILITY MATRIX:")
+            appendLine("RANK-1 FORENSICS & CASH FLOW RADAR:")
+            appendLine("• Window-Dressing: ${rankOne.cashFlow.windowDressingVerdict} (${String.format(Locale.ROOT, "%.2fx", rankOne.cashFlow.windowDressingRatio)} skew)")
+            appendLine("• Turnover Seasonality (CV%): ${formatPct(rankOne.cashFlow.monthlyTurnoverCvPct)} (${rankOne.cashFlow.seasonalityVerdict}) | Stress Days: ${rankOne.cashFlow.lowCushionStressDays}/${rankOne.cashFlow.totalObservedDays}")
+            appendLine("• Circular Round-Trips: ${rankOne.circularAndBenford.roundTripPairs.size} | 48h Pass-Throughs: ${rankOne.circularAndBenford.passThroughEvents.size} | Benford: ${rankOne.circularAndBenford.benfordVerdict}")
+            appendLine("• Undisclosed Monthly Commitments: ₹${formatInr(rankOne.commitments.undisclosedLoanLikeMonthly)} | Free Cash Surplus: ₹${formatInr(rankOne.commitments.freeDisposableCashMonthly)}/mo")
+            appendLine()
+            appendLine("8-SEGMENT LOAN ELIGIBILITY MATRIX:")
             intel.segmentEligibilities.forEach { seg ->
                 val star = if (seg.productType == report.config.productType) " [SELECTED]" else ""
                 appendLine("• ${seg.productType.displayName}$star: ₹${formatInr(seg.recommendedAmount)} (${seg.status.label} | ${seg.programName})")
@@ -915,6 +1338,13 @@ object CreditIntelligenceEngine {
                 appendLine("• Decision: ${camProfile.decisionStatus.label} (${camEval.checklistCompletedCount}/${camEval.checklistTotalCount} checks)")
                 if (camProfile.underwriterRemarks.isNotBlank()) {
                     appendLine("• Remarks: ${camProfile.underwriterRemarks.trim()}")
+                }
+            }
+            if (rankOne.pdQueries.isNotEmpty()) {
+                appendLine()
+                appendLine("PRIORITY PD QUERIES:")
+                rankOne.pdQueries.take(3).forEach { q ->
+                    appendLine("• [${q.priority.label}] ${q.category}: ${q.question}")
                 }
             }
             if (intel.watchOuts.isNotEmpty()) {

@@ -270,13 +270,15 @@ class BankStatementParser {
      */
     suspend fun mergeAndNormalize(
         parsedFiles: List<ParsedStatementFile>,
-        fuzzyThreshold: Int = 82
+        fuzzyThreshold: Int = 82,
+        additionalEntityNames: List<String> = emptyList()
     ): Pair<AccountMetadata, List<BankTransaction>> = withContext(Dispatchers.Default) {
         val (consolidatedMeta, verifiedRows) = IndianBankParser.mergeAndDeduplicate(parsedFiles)
         val categorized = FuzzyMatcherAndCategorizer.categorizeAll(
             holderName = consolidatedMeta.holderName,
             verifiedRows = verifiedRows,
-            fuzzyThreshold = fuzzyThreshold
+            fuzzyThreshold = fuzzyThreshold,
+            additionalEntityNames = additionalEntityNames
         )
         consolidatedMeta to categorized
     }

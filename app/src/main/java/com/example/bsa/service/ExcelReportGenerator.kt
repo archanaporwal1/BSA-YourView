@@ -14,7 +14,7 @@ import java.io.OutputStream
  * Dedicated 18-Tab Institutional Underwriting Excel Report Generator Service (BSA-YourView | YourView)
  * Exports analyzed underwriting reports into an OOXML (.xlsx) spreadsheet containing all 18 tabs
  * with configurable columns, preferred date formats, live =SUM() and =AVERAGE() formulas,
- * INR formatting, frozen headers, deep transaction analytics, 4-segment eligibility, and 360° CAM.
+ * INR formatting, frozen headers, deep transaction analytics, 8-segment eligibility, and 360° CAM.
  */
 class ExcelReportGenerator {
 
@@ -90,7 +90,7 @@ class ExcelReportGenerator {
 
     /**
      * Generates a branded, client-ready 2-page BSA-YourView PDF summary presenting
-     * 4-Segment Eligibility status, 10-Point Risk Score, Credit Health, and Portfolio Risk.
+     * 8-Segment Eligibility status, 10-Point Risk Score, Credit Health, and Portfolio Risk.
      */
     suspend fun generatePdfSummaryToStream(
         report: AnalysisReport,

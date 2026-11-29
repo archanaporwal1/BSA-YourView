@@ -28,7 +28,7 @@ import kotlin.math.abs
 
 /**
  * Generates a client-ready, BSA-YourView branded 2-page Executive PDF Summary Report (.pdf)
- * presenting Underwriting Risk Score, Credit Health Verdict, 4-Segment Loan Eligibility Matrix,
+ * presenting Underwriting Risk Score, Credit Health Verdict, 8-Segment Loan Eligibility Matrix,
  * Multi-Account Portfolio Risk Breakdown, Monthly Cash-Flow Trend, and Underwriter 360 CAM Notes.
  *
  * Uses PDFBox-Android (pure JVM + Android compatible) with strict WinAnsi ASCII sanitization.
@@ -76,7 +76,7 @@ class PdfSummaryReportGenerator {
 
         PDDocument().use { doc ->
             // =====================================================================
-            // PAGE 1: Executive Verdict, Risk Score, KPIs & 4-Segment Eligibility
+            // PAGE 1: Executive Verdict, Risk Score, KPIs & 8-Segment Eligibility
             // =====================================================================
             onProgress(0.40f, "Rendering Page 1: Eligibility & Risk Score Summary...")
             val page1 = PDPage(PDRectangle.A4)
@@ -117,7 +117,7 @@ class PdfSummaryReportGenerator {
                 drawText(cs, "Bank: ${report.metadata.bankName}   |   A/c: ${report.metadata.accountNumber}   |   IFSC: ${report.metadata.ifscCode}", margin + 10f, y - 36f, PDType1Font.HELVETICA, 8.2f, 71, 85, 105)
                 drawText(cs, "Period: ${report.metadata.statementPeriod}   |   Facility: ${report.config.facilityType.label}   |   Primary Segment: ${report.config.productType.displayName}", margin + 10f, y - 47f, PDType1Font.HELVETICA, 8.2f, 71, 85, 105)
 
-                y -= 68f
+                y -= 62f
 
                 // 3 Executive Score Cards (Risk Score | Credit Health | Portfolio Risk)
                 val boxGap = 10f
@@ -169,7 +169,7 @@ class PdfSummaryReportGenerator {
                     accentR = pR, accentG = pG, accentB = pB
                 )
 
-                y -= (boxH + 16f)
+                y -= (boxH + 12f)
 
                 // Banking Conduct & Cash-Flow KPI Grid (2 rows x 4 columns)
                 drawSectionHeading(cs, "BANKING CONDUCT & TRANSACTION METRICS", margin, y)
@@ -197,19 +197,19 @@ class PdfSummaryReportGenerator {
                     drawKpiCell(cs, margin + idx * (kpiW + 6f), y - kpiH, kpiW, kpiH, lbl, valStr, sub)
                 }
 
-                y -= (kpiH + 18f)
+                y -= (kpiH + 12f)
 
-                // 4-Segment Loan Eligibility Matrix Table
-                drawSectionHeading(cs, "4-SEGMENT LOAN ELIGIBILITY MATRIX (INDIAN BANKING NORMS)", margin, y)
+                // 8-Segment Loan Eligibility Matrix Table
+                drawSectionHeading(cs, "8-SEGMENT LOAN ELIGIBILITY MATRIX (INDIAN BANKING NORMS)", margin, y)
                 y -= 10f
 
-                val colWidths = floatArrayOf(102f, 66f, 84f, 84f, 76f, contentW - 412f)
+                val colWidths = floatArrayOf(114f, 64f, 82f, 82f, 74f, contentW - 416f)
                 val headers = listOf("Loan Segment", "Status", "Recommended", "Max Eligible", "Terms", "Limiting Factor")
-                drawTableHeader(cs, margin, y - 18f, colWidths, 18f, headers)
-                y -= 18f
+                drawTableHeader(cs, margin, y - 17f, colWidths, 17f, headers)
+                y -= 17f
 
                 intel.segmentEligibilities.forEachIndexed { idx, seg ->
-                    val rowH = 26f
+                    val rowH = 19f
                     val bgTint = if (idx % 2 == 0) 255 else 248
                     fillRect(cs, margin, y - rowH, contentW, rowH, bgTint, bgTint, if (bgTint == 255) 255 else 250)
                     strokeRect(cs, margin, y - rowH, contentW, rowH, 226, 232, 240)
@@ -243,41 +243,42 @@ class PdfSummaryReportGenerator {
                             }
                             else -> Triple(30, 41, 59)
                         }
-                        drawText(cs, cellText, cx + 4f, y - 16f, font, 7.8f, tr, tg, tb)
+                        drawText(cs, cellText, cx + 4f, y - 13f, font, 7.6f, tr, tg, tb)
                         cx += colWidths[cIdx]
                     }
                     y -= rowH
                 }
 
-                y -= 16f
+                y -= 12f
 
                 // Key Underwriting Strengths & Watch-Outs
                 drawSectionHeading(cs, "KEY UNDERWRITING HIGHLIGHTS & WATCH-OUTS", margin, y)
-                y -= 14f
+                y -= 12f
                 val allBullets = buildList {
                     intel.strengths.take(3).forEach { add("[+] $it") }
                     intel.watchOuts.take(3).forEach { add("[!] $it") }
                     portfolio.insights.take(2).forEach { add("[*] $it") }
                 }
                 allBullets.forEach { bullet ->
-                    if (y > 54f) {
+                    if (y > 46f) {
                         val isAlert = bullet.startsWith("[!]")
                         drawText(
                             cs,
-                            bullet.take(102),
+                            bullet.take(104),
                             margin + 6f,
                             y,
                             PDType1Font.HELVETICA,
-                            8.2f,
+                            7.8f,
                             if (isAlert) 185 else 30,
                             if (isAlert) 28 else 41,
                             if (isAlert) 28 else 59
                         )
-                        y -= 13f
+                        y -= 11.5f
                     }
                 }
 
-                drawFooter(cs, pageW, margin, "Page 1 of 2 | BSA-YourView (yourview.in) | Generated Offline")
+                val modeTag = if (report.onlineEnrichment.usedOnlineBoost) "Mode: Online Hybrid Boost" else "Mode: 100% Offline Deterministic"
+                drawFooter(cs, pageW, margin, "Page 1 of 2 | BSA-YourView (yourview.in) | $modeTag")
             }
 
             // =====================================================================
@@ -377,10 +378,11 @@ class PdfSummaryReportGenerator {
                 y -= 18f
 
                 // Section 3: Underwriter 360 CAM & Collateral Summary
-                drawSectionHeading(cs, "UNDERWRITER 360 CAM & SANCTION READINESS", margin, y)
+                drawSectionHeading(cs, "UNDERWRITER 360 CAM, FORENSICS & PD READINESS", margin, y)
                 y -= 12f
 
-                val camBoxH = 112f
+                val rankOne = com.example.bsa.engine.RankOneUnderwritingEngine.analyze(report, intel, deep)
+                val camBoxH = 148f
                 fillRect(cs, margin, y - camBoxH, contentW, camBoxH, 248, 250, 252)
                 strokeRect(cs, margin, y - camBoxH, contentW, camBoxH, 203, 213, 225)
 
@@ -388,21 +390,34 @@ class PdfSummaryReportGenerator {
                     (cam.proposedSanctionAmount / cam.collateralMarketValue) * 100.0
                 } else 0.0
                 val overdueLabel = if (cam.overdueAmount > 0.0) inr(cam.overdueAmount) else "Nil (Clean)"
-                drawText(cs, "Bureau Score: ${cam.bureauScore} (${cam.bureauName})   |   Active Tradelines: ${cam.activeTradelines}   |   Overdue: $overdueLabel", margin + 10f, y - 16f, PDType1Font.HELVETICA_BOLD, 8.2f, 15, 36, 62)
-                drawText(cs, "Proposed Sanction: ${inr(cam.proposedSanctionAmount)}   |   Collateral: ${cam.collateralType.label} (${inr(cam.collateralMarketValue)})   |   LTV: ${pct(ltvPct)}", margin + 10f, y - 30f, PDType1Font.HELVETICA, 8.2f, 30, 41, 59)
-                drawText(cs, "Annual GST Turnover: ${inr(cam.annualGstTurnover)}   |   ITR PAT: ${inr(cam.itrNetProfitPat)}   |   Other Bureau EMI: ${inr(cam.additionalBureauMonthlyEmi)}/mo", margin + 10f, y - 44f, PDType1Font.HELVETICA, 8.2f, 30, 41, 59)
-                drawText(cs, "Deep Analytics: Net True Credits ${inr(deep.internalTransfers.netTrueBusinessCredits)} | Top-3 Customer Share ${pct(deep.concentration.top3CustomerSharePct)}", margin + 10f, y - 58f, PDType1Font.HELVETICA, 8.2f, 30, 41, 59)
-                drawText(cs, "Underwriter Recommendation: ${cam.decisionStatus.label}", margin + 10f, y - 74f, PDType1Font.HELVETICA_BOLD, 8.8f, 13, 148, 136)
+                drawText(cs, "Bureau Score: ${cam.bureauScore} (${cam.bureauName})   |   Active Tradelines: ${cam.activeTradelines}   |   Overdue: $overdueLabel", margin + 10f, y - 16f, PDType1Font.HELVETICA_BOLD, 8.0f, 15, 36, 62)
+                drawText(cs, "Proposed Sanction: ${inr(cam.proposedSanctionAmount)}   |   Collateral: ${cam.collateralType.label} (${inr(cam.collateralMarketValue)})   |   LTV: ${pct(ltvPct)}", margin + 10f, y - 30f, PDType1Font.HELVETICA, 8.0f, 30, 41, 59)
+                drawText(cs, "Annual GST Turnover: ${inr(cam.annualGstTurnover)}   |   ITR PAT: ${inr(cam.itrNetProfitPat)}   |   Other Bureau EMI: ${inr(cam.additionalBureauMonthlyEmi)}/mo", margin + 10f, y - 44f, PDType1Font.HELVETICA, 8.0f, 30, 41, 59)
+                drawText(cs, "Deep Analytics: Net True Credits ${inr(deep.internalTransfers.netTrueBusinessCredits)} | Top-3 Customer Share ${pct(deep.concentration.top3CustomerSharePct)}", margin + 10f, y - 58f, PDType1Font.HELVETICA, 8.0f, 30, 41, 59)
+                drawText(
+                    cs,
+                    "Forensic Radar (${rankOne.forensicReadinessScore}/100): ${rankOne.cashFlow.windowDressingVerdict} | Core Bal ${inr(rankOne.cashFlow.coreOperatingBalance)} | Round-Trips: ${rankOne.circularAndBenford.roundTripPairs.size} | Undisclosed Burn: ${inr(rankOne.commitments.undisclosedLoanLikeMonthly)}/m",
+                    margin + 10f, y - 72f, PDType1Font.HELVETICA, 7.6f, 15, 36, 62
+                )
+                val topPd = rankOne.pdQueries.firstOrNull()
+                if (topPd != null) {
+                    drawText(
+                        cs,
+                        "Priority PD [${topPd.priority.label}]: ${topPd.question.take(96)}",
+                        margin + 10f, y - 86f, PDType1Font.HELVETICA, 7.6f, 180, 83, 9
+                    )
+                }
+                drawText(cs, "Underwriter Recommendation: ${cam.decisionStatus.label}", margin + 10f, y - 102f, PDType1Font.HELVETICA_BOLD, 8.6f, 13, 148, 136)
                 val remarksClean = cam.underwriterRemarks.ifBlank { "Auto-generated via BSA-YourView Deterministic Underwriting Engine." }
-                drawText(cs, "Remarks: ${remarksClean.take(96)}", margin + 10f, y - 90f, PDType1Font.HELVETICA, 8f, 71, 85, 105)
+                drawText(cs, "Remarks: ${remarksClean.take(96)}", margin + 10f, y - 118f, PDType1Font.HELVETICA, 8f, 71, 85, 105)
                 if (remarksClean.length > 96) {
-                    drawText(cs, remarksClean.substring(96).take(102), margin + 10f, y - 102f, PDType1Font.HELVETICA, 8f, 71, 85, 105)
+                    drawText(cs, remarksClean.substring(96).take(102), margin + 10f, y - 132f, PDType1Font.HELVETICA, 8f, 71, 85, 105)
                 }
 
-                y -= (camBoxH + 18f)
+                y -= (camBoxH + 14f)
 
                 // Disclaimer Note
-                if (y > 68f) {
+                if (y > 60f) {
                     drawText(
                         cs,
                         "Disclaimer: Eligibility amounts and risk scores are indicative underwriting estimates derived deterministically from parsed bank statement ePDFs and applicant CAM inputs. Final sanction remains subject to lender KYC, CIBIL/Bureau verification, legal & technical valuation.",
