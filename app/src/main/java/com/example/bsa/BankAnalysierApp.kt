@@ -28,11 +28,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bsa.model.ThemeMode
+import com.example.bsa.service.PlayStoreUpdateService
 import com.example.bsa.ui.AppDestination
-import com.example.bsa.ui.AppUpdateUiState
 import com.example.bsa.ui.BsaViewModel
 import com.example.bsa.ui.components.BrandTopHeader
-import com.example.bsa.ui.components.InAppUpdateDialog
 import com.example.bsa.ui.components.PasswordPromptDialog
 import com.example.bsa.ui.screens.DashboardScreen
 import com.example.bsa.ui.screens.ExcelConfigScreen
@@ -87,18 +86,6 @@ fun BankAnalysierApp(
         }
     }
 
-    // Android 8+ "Allow from this source" one-time permission launcher for trusted in-app APK updates
-    var canInstallPackages by remember { mutableStateOf(viewModel.updaterService.canInstallPackagesInApp(context)) }
-    val installPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        canInstallPackages = viewModel.updaterService.canInstallPackagesInApp(context)
-        val ready = uiState.updateState as? AppUpdateUiState.ReadyToInstall
-        if (canInstallPackages && ready != null) {
-            viewModel.installDownloadedUpdate(ready.apkFile)
-        }
-    }
-
     // Trigger Android ShareSheet via FileProvider when Excel or PDF share file is ready
     LaunchedEffect(uiState.pendingShareFile) {
         val file: File = uiState.pendingShareFile ?: return@LaunchedEffect
@@ -146,14 +133,10 @@ fun BankAnalysierApp(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    val hasUpdate = uiState.updateState is AppUpdateUiState.UpdateAvailable ||
-                        uiState.updateState is AppUpdateUiState.ReadyToInstall
                     BrandTopHeader(
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = { viewModel.toggleDarkLightMode(isDarkTheme) },
-                        isOnlineBoostActive = uiState.isDeviceOnline && uiState.settings.onlineAccuracyBoostEnabled,
-                        hasUpdateAvailable = hasUpdate,
-                        onOpenUpdate = viewModel::reopenUpdateDialog
+                        isOnlineBoostActive = uiState.isDeviceOnline && uiState.settings.onlineAccuracyBoostEnabled
                     )
                 },
                 snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -299,8 +282,6 @@ fun BankAnalysierApp(
                                     savedCaseCount = savedCases.size,
                                     isDeviceOnline = uiState.isDeviceOnline,
                                     currentAppVersion = viewModel.currentAppVersionDisplay(),
-                                    effectiveUpdateRepo = viewModel.effectiveUpdateRepoDisplay(),
-                                    updateState = uiState.updateState,
                                     onThemeModeChange = viewModel::updateThemeMode,
                                     onStrictForensicChange = viewModel::updateStrictForensicBlocking,
                                     onAutoSuppressOdChange = viewModel::updateAutoSuppressOdNegativeEod,
@@ -308,9 +289,16 @@ fun BankAnalysierApp(
                                     onCompactCurrencyChange = viewModel::updateUseCompactCurrency,
                                     onOnlineBoostChange = viewModel::updateOnlineAccuracyBoost,
                                     onCloudAiAssistChange = viewModel::updateCloudAiAssist,
-                                    onUpdateRepoChange = viewModel::updateGitHubRepoOverride,
-                                    onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
-                                    onOpenUpdateDialog = viewModel::reopenUpdateDialog,
+                                    onOpenPlayStoreUpdates = {
+                                        PlayStoreUpdateService.openPlayStoreListing(context).onFailure {
+                                            viewModel.notifyStatus("Google Play Store or browser is unavailable on this device.")
+                                        }
+                                    },
+                                    onOpenPrivacyPolicy = {
+                                        PlayStoreUpdateService.openPrivacyPolicy(context).onFailure {
+                                            viewModel.notifyStatus("Visit https://yourview.in/privacy in your browser.")
+                                        }
+                                    },
                                     onOpenExcelConfig = viewModel::openExcelConfig,
                                     onClearAllCases = viewModel::clearAllSavedCases
                                 )
@@ -330,44 +318,6 @@ fun BankAnalysierApp(
                     onPasswordChange = viewModel::updatePasswordPromptInput,
                     onSubmit = viewModel::submitPasswordPrompt,
                     onDismiss = viewModel::dismissPasswordPrompt
-                )
-            }
-
-            // 100% In-App Auto-Updater Modal Dialog (zero browser redirect)
-            if (uiState.showUpdateDialog && uiState.updateState !is AppUpdateUiState.Idle && uiState.updateState !is AppUpdateUiState.UpToDate) {
-                val installedCertSha256 = remember(context) {
-                    viewModel.updaterService.getInstalledSigningCertSha256(context)
-                }
-                val activeRelease = when (val st = uiState.updateState) {
-                    is AppUpdateUiState.UpdateAvailable -> st.release
-                    is AppUpdateUiState.Downloading -> st.release
-                    is AppUpdateUiState.ReadyToInstall -> st.release
-                    is AppUpdateUiState.Installing -> st.release
-                    else -> null
-                }
-                val hasSignatureConflict = activeRelease != null &&
-                    viewModel.updaterService.hasSigningCertificateConflict(context, activeRelease)
-
-                InAppUpdateDialog(
-                    updateState = uiState.updateState,
-                    currentVersionLabel = viewModel.currentAppVersionDisplay(),
-                    needsInstallPermission = !canInstallPackages,
-                    hasSignatureConflict = hasSignatureConflict,
-                    installedCertShort = installedCertSha256.take(14),
-                    releaseCertShort = activeRelease?.signingCertSha256?.take(14).orEmpty(),
-                    onStartDownload = viewModel::startInAppUpdateDownload,
-                    onInstallApk = { apkFile ->
-                        canInstallPackages = viewModel.updaterService.canInstallPackagesInApp(context)
-                        if (canInstallPackages) {
-                            viewModel.installDownloadedUpdate(apkFile)
-                        } else {
-                            installPermissionLauncher.launch(viewModel.updaterService.buildInstallPermissionIntent(context))
-                        }
-                    },
-                    onRequestInstallPermission = {
-                        installPermissionLauncher.launch(viewModel.updaterService.buildInstallPermissionIntent(context))
-                    },
-                    onDismiss = viewModel::dismissUpdateDialog
                 )
             }
         }

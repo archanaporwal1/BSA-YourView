@@ -17,12 +17,7 @@ import com.example.bsa.engine.UnderwritingAnalyticsEngine
 import com.example.bsa.model.*
 import java.util.Calendar
 import java.util.Locale
-import com.example.bsa.service.AppReleaseInfo
-import com.example.bsa.service.InAppInstallSessionEvent
-import com.example.bsa.service.InAppUpdateSessionBus
-import com.example.bsa.service.InAppUpdaterService
 import com.example.bsa.service.NetworkConnectivityMonitor
-import com.example.bsa.service.UpdateCheckOutcome
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,26 +63,6 @@ enum class LedgerSortOption(val label: String) {
     DEBITS_FIRST("Debits First")
 }
 
-sealed interface AppUpdateUiState {
-    data object Idle : AppUpdateUiState
-    data object Checking : AppUpdateUiState
-    data class UpToDate(val versionName: String, val versionCode: Int) : AppUpdateUiState
-    data class UpdateAvailable(val release: AppReleaseInfo) : AppUpdateUiState
-    data class Downloading(
-        val release: AppReleaseInfo,
-        val progress: Float,
-        val downloadedBytes: Long,
-        val totalBytes: Long
-    ) : AppUpdateUiState
-    data class ReadyToInstall(val release: AppReleaseInfo, val apkFile: File) : AppUpdateUiState
-    data class Installing(
-        val release: AppReleaseInfo,
-        val apkFile: File,
-        val statusMessage: String = "Installing update inside BSA-YourView…"
-    ) : AppUpdateUiState
-    data class Error(val message: String) : AppUpdateUiState
-}
-
 data class BsaUiState(
     val activeDestination: AppDestination = AppDestination.ANALYZE,
     val activeReportTab: ReportSubTab = ReportSubTab.OVERVIEW,
@@ -129,10 +104,7 @@ data class BsaUiState(
     val exportStageMessage: String = "",
     val pendingShareFile: File? = null,
     val pendingShareMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    val pendingShareTitle: String = "Share 18-Tab Underwriting Excel",
-    // In-App Auto-Updater state (zero browser redirect)
-    val updateState: AppUpdateUiState = AppUpdateUiState.Idle,
-    val showUpdateDialog: Boolean = false
+    val pendingShareTitle: String = "Share 18-Tab Underwriting Excel"
 )
 
 class BsaViewModel(application: Application) : AndroidViewModel(application) {
@@ -141,7 +113,6 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore: SettingsStore
     private val camProfileStore: CamProfileStore
     private val connectivityMonitor: NetworkConnectivityMonitor
-    val updaterService: InAppUpdaterService = InAppUpdaterService()
 
     private val _uiState = MutableStateFlow(BsaUiState())
     val uiState: StateFlow<BsaUiState> = _uiState.asStateFlow()
@@ -159,12 +130,10 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
 
         val loadedSettings = settingsStore.load()
         val initialOnline = connectivityMonitor.checkCurrentlyOnline()
-        val justUpdatedVer = updaterService.consumeJustUpdatedVersion(application.applicationContext)
         _uiState.update {
             it.copy(
                 settings = loadedSettings,
-                isDeviceOnline = initialOnline,
-                statusMessage = justUpdatedVer?.let { ver -> "Updated to BSA-YourView $ver!" }
+                isDeviceOnline = initialOnline
             )
         }
 
@@ -172,69 +141,6 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
             connectivityMonitor.isOnline.collect { online ->
                 _uiState.update { it.copy(isDeviceOnline = online) }
             }
-        }
-
-        // Listen for PackageInstaller session status events for 100% in-app installation
-        viewModelScope.launch {
-            InAppUpdateSessionBus.events.collect { event ->
-                val curUpdate = _uiState.value.updateState
-                val activeRelease = when (curUpdate) {
-                    is AppUpdateUiState.Installing -> curUpdate.release
-                    is AppUpdateUiState.ReadyToInstall -> curUpdate.release
-                    else -> null
-                }
-                val activeFile = when (curUpdate) {
-                    is AppUpdateUiState.Installing -> curUpdate.apkFile
-                    is AppUpdateUiState.ReadyToInstall -> curUpdate.apkFile
-                    else -> null
-                }
-                when (event) {
-                    is InAppInstallSessionEvent.PendingUserAction -> {
-                        if (activeRelease != null && activeFile != null) {
-                            _uiState.update {
-                                it.copy(
-                                    updateState = AppUpdateUiState.Installing(
-                                        release = activeRelease,
-                                        apkFile = activeFile,
-                                        statusMessage = "Confirm install prompt — BSA-YourView will reopen automatically when done."
-                                    )
-                                )
-                            }
-                        }
-                    }
-                    is InAppInstallSessionEvent.Succeeded -> {
-                        _uiState.update {
-                            it.copy(
-                                updateState = AppUpdateUiState.Idle,
-                                showUpdateDialog = false,
-                                statusMessage = "Update installed! Reopening BSA-YourView…"
-                            )
-                        }
-                    }
-                    is InAppInstallSessionEvent.Failed -> {
-                        if (event.userCancelled && activeRelease != null && activeFile != null) {
-                            _uiState.update {
-                                it.copy(
-                                    updateState = AppUpdateUiState.ReadyToInstall(activeRelease, activeFile),
-                                    statusMessage = "Update installation cancelled. Tap Install Update Now when ready."
-                                )
-                            }
-                        } else {
-                            _uiState.update {
-                                it.copy(
-                                    updateState = AppUpdateUiState.Error(event.message),
-                                    showUpdateDialog = true
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Silent automatic update check on launch when internet is active and GitHub update source is configured
-        if (initialOnline && updaterService.resolveManifestUrl(loadedSettings.updateRepoOverride).isNotBlank()) {
-            checkForAppUpdate(silent = true)
         }
 
         savedCases = repository.savedCases.stateIn(
@@ -308,190 +214,6 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCloudAiAssist(enabled: Boolean) {
         updateSettings { it.copy(cloudAiAssistEnabled = enabled) }
     }
-
-    fun updateGitHubRepoOverride(repo: String) {
-        updateSettings { it.copy(updateRepoOverride = repo.trim()) }
-    }
-
-    fun checkForAppUpdate(silent: Boolean = false) {
-        val state = _uiState.value
-        val onlineNow = connectivityMonitor.checkCurrentlyOnline()
-        _uiState.update { it.copy(isDeviceOnline = onlineNow) }
-        if (!onlineNow) {
-            if (!silent) {
-                _uiState.update {
-                    it.copy(
-                        updateState = AppUpdateUiState.Error("No active internet connection. Connect to check for updates."),
-                        statusMessage = "Offline — connect to internet to check for updates."
-                    )
-                }
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(updateState = AppUpdateUiState.Checking) }
-            when (val outcome = updaterService.checkForUpdate(state.settings.updateRepoOverride)) {
-                is UpdateCheckOutcome.NotConfigured -> {
-                    _uiState.update {
-                        it.copy(
-                            updateState = if (silent) AppUpdateUiState.Idle else AppUpdateUiState.Error(
-                                "Set your GitHub repository (owner/repo) below or build via GitHub Actions (build-apk.yml) to enable automatic in-app updates."
-                            )
-                        )
-                    }
-                }
-                is UpdateCheckOutcome.UpToDate -> {
-                    _uiState.update {
-                        it.copy(
-                            updateState = AppUpdateUiState.UpToDate(outcome.currentVersionName, outcome.currentVersionCode),
-                            statusMessage = if (silent) null else "BSA-YourView v${outcome.currentVersionName} (Build ${outcome.currentVersionCode}) is up to date."
-                        )
-                    }
-                }
-                is UpdateCheckOutcome.UpdateAvailable -> {
-                    _uiState.update {
-                        it.copy(
-                            updateState = AppUpdateUiState.UpdateAvailable(outcome.release),
-                            showUpdateDialog = true
-                        )
-                    }
-                }
-                is UpdateCheckOutcome.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            updateState = if (silent) AppUpdateUiState.Idle else AppUpdateUiState.Error(outcome.message)
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun startInAppUpdateDownload() {
-        val currentRelease = when (val u = _uiState.value.updateState) {
-            is AppUpdateUiState.UpdateAvailable -> u.release
-            is AppUpdateUiState.ReadyToInstall -> u.release
-            else -> return
-        }
-        val ctx = getApplication<Application>().applicationContext
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    updateState = AppUpdateUiState.Downloading(
-                        release = currentRelease,
-                        progress = 0f,
-                        downloadedBytes = 0L,
-                        totalBytes = currentRelease.fileSizeBytes
-                    ),
-                    showUpdateDialog = true
-                )
-            }
-            try {
-                val downloadedFile = updaterService.downloadApkInApp(ctx, currentRelease) { frac, done, total ->
-                    _uiState.update {
-                        it.copy(
-                            updateState = AppUpdateUiState.Downloading(
-                                release = currentRelease,
-                                progress = frac,
-                                downloadedBytes = done,
-                                totalBytes = total
-                            )
-                        )
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        updateState = AppUpdateUiState.ReadyToInstall(currentRelease, downloadedFile),
-                        showUpdateDialog = true
-                    )
-                }
-                // Automatically launch in-app PackageInstaller session right after verification when permission is already granted
-                if (updaterService.canInstallPackagesInApp(ctx)) {
-                    installDownloadedUpdate(downloadedFile)
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        updateState = AppUpdateUiState.Error(
-                            e.localizedMessage ?: "In-app update download failed."
-                        ),
-                        showUpdateDialog = true
-                    )
-                }
-            }
-        }
-    }
-
-    fun installDownloadedUpdate(explicitApkFile: File? = null) {
-        val currentState = _uiState.value.updateState
-        val (release, apkFile) = when (currentState) {
-            is AppUpdateUiState.ReadyToInstall -> currentState.release to (explicitApkFile ?: currentState.apkFile)
-            is AppUpdateUiState.Installing -> currentState.release to (explicitApkFile ?: currentState.apkFile)
-            else -> return
-        }
-        val ctx = getApplication<Application>().applicationContext
-        if (!updaterService.canInstallPackagesInApp(ctx)) {
-            _uiState.update {
-                it.copy(
-                    updateState = AppUpdateUiState.ReadyToInstall(release, apkFile),
-                    showUpdateDialog = true
-                )
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    updateState = AppUpdateUiState.Installing(
-                        release = release,
-                        apkFile = apkFile,
-                        statusMessage = "Streaming verified APK into Android PackageInstaller…"
-                    ),
-                    showUpdateDialog = true
-                )
-            }
-            val result = updaterService.installApkInAppSession(ctx, apkFile)
-            if (result.isFailure) {
-                // Graceful fallback to FileProvider ACTION_VIEW if OEM blocks PackageInstaller.Session
-                runCatching {
-                    ctx.startActivity(updaterService.buildInAppInstallIntent(ctx, apkFile))
-                    _uiState.update {
-                        it.copy(
-                            updateState = AppUpdateUiState.Installing(
-                                release = release,
-                                apkFile = apkFile,
-                                statusMessage = "Confirm Android installer — BSA-YourView will reopen automatically when done."
-                            )
-                        )
-                    }
-                }.onFailure { fallbackErr ->
-                    _uiState.update {
-                        it.copy(
-                            updateState = AppUpdateUiState.Error(
-                                fallbackErr.localizedMessage
-                                    ?: result.exceptionOrNull()?.localizedMessage
-                                    ?: "Could not start in-app installation."
-                            ),
-                            showUpdateDialog = true
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun dismissUpdateDialog() {
-        _uiState.update { it.copy(showUpdateDialog = false) }
-    }
-
-    fun reopenUpdateDialog() {
-        _uiState.update { it.copy(showUpdateDialog = true) }
-    }
-
-    fun effectiveUpdateRepoDisplay(): String =
-        updaterService.resolveEffectiveRepo(_uiState.value.settings.updateRepoOverride)
 
     fun currentAppVersionDisplay(): String =
         "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"

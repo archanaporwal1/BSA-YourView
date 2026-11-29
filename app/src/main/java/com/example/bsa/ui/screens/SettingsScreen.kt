@@ -14,15 +14,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.bsa.model.AppSettings
 import com.example.bsa.model.ThemeMode
-import com.example.bsa.ui.AppUpdateUiState
+import com.example.bsa.ui.components.CloudAiConsentDialog
 import com.example.bsa.ui.components.LedgerCard
-import com.example.bsa.ui.components.YourViewAccentButton
 import com.example.bsa.ui.components.YourViewDangerButton
 import com.example.bsa.ui.components.YourViewOutlinedButton
 import com.example.bsa.ui.components.YourViewSecondaryButton
@@ -35,8 +36,6 @@ fun SettingsScreen(
     savedCaseCount: Int,
     isDeviceOnline: Boolean,
     currentAppVersion: String,
-    effectiveUpdateRepo: String,
-    updateState: AppUpdateUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
     onStrictForensicChange: (Boolean) -> Unit,
     onAutoSuppressOdChange: (Boolean) -> Unit,
@@ -44,14 +43,14 @@ fun SettingsScreen(
     onCompactCurrencyChange: (Boolean) -> Unit,
     onOnlineBoostChange: (Boolean) -> Unit,
     onCloudAiAssistChange: (Boolean) -> Unit,
-    onUpdateRepoChange: (String) -> Unit,
-    onCheckForUpdate: () -> Unit,
-    onOpenUpdateDialog: () -> Unit,
+    onOpenPlayStoreUpdates: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
     onOpenExcelConfig: () -> Unit,
     onClearAllCases: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showCloudAiConsentDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -254,105 +253,82 @@ fun SettingsScreen(
                 )
                 SettingSwitchRow(
                     title = "Cloud Smart Layout & Narration Assist",
-                    description = "When online, automatically recover non-standard bank PDF layouts and classify ambiguous 'Others' narrations & semantic self-transfers (zero API keys required).",
+                    description = "Off by default. Requires opt-in consent; when online, sends only uncategorized narration snippets via Firebase AI Logic to improve classification.",
                     checked = settings.cloudAiAssistEnabled && settings.onlineAccuracyBoostEnabled,
-                    onCheckedChange = onCloudAiAssistChange,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            showCloudAiConsentDialog = true
+                        } else {
+                            onCloudAiAssistChange(false)
+                        }
+                    },
                     testTag = "setting_cloud_ai_assist"
                 )
             }
 
-            // 1d. In-App Auto-Updater (GitHub CI/CD Releases — Zero Browser)
+            // 1d. Google Play Store Updates Card (Compliant Store-Managed Updates)
             LedgerCard {
                 SectionHeading(
                     icon = Icons.Filled.SystemUpdate,
-                    title = "In-App Auto-Updater"
+                    title = "App Updates"
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Installed Version: $currentAppVersion • Downloads & installs verified APK updates directly inside BSA-YourView without opening any browser.",
+                    text = "Installed Version: $currentAppVersion • Updates for BSA-YourView are delivered and verified exclusively through Google Play Store.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = settings.updateRepoOverride,
-                    onValueChange = onUpdateRepoChange,
-                    label = { Text("GitHub Release Repo (owner/repo)") },
-                    placeholder = {
-                        Text(
-                            effectiveUpdateRepo.ifBlank { "Auto-injected by build-apk.yml (or enter owner/repo)" }
-                        )
-                    },
-                    singleLine = true,
+                Spacer(Modifier.height(12.dp))
+                YourViewOutlinedButton(
+                    text = stringResource(R.string.btn_open_play_store_updates),
+                    icon = Icons.Filled.Storefront,
+                    onClick = onOpenPlayStoreUpdates,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("setting_update_repo_input")
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_play_store_updates_button")
                 )
-                Spacer(Modifier.height(10.dp))
-                when (updateState) {
-                    is AppUpdateUiState.UpdateAvailable -> {
-                        YourViewAccentButton(
-                            text = "Download & Install v${updateState.release.versionName}",
-                            icon = Icons.Filled.Download,
-                            onClick = onOpenUpdateDialog,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_install_available_update")
+            }
+
+            // 1e. Privacy, Data Safety & Financial Notice Card
+            LedgerCard {
+                SectionHeading(
+                    icon = Icons.Filled.Policy,
+                    title = stringResource(R.string.privacy_section_title)
+                )
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.privacy_non_lender_disclaimer),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                    }
-                    is AppUpdateUiState.Downloading -> {
-                        val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
-                        YourViewAccentButton(
-                            text = "Downloading Update ($pct%)…",
-                            icon = Icons.Filled.Downloading,
-                            onClick = onOpenUpdateDialog,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    is AppUpdateUiState.ReadyToInstall -> {
-                        YourViewAccentButton(
-                            text = "Install Update v${updateState.release.versionName}",
-                            icon = Icons.Filled.InstallMobile,
-                            onClick = onOpenUpdateDialog,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    is AppUpdateUiState.Installing -> {
-                        YourViewAccentButton(
-                            text = "Installing v${updateState.release.versionName} (Auto-Reopen)…",
-                            icon = Icons.Filled.InstallMobile,
-                            onClick = onOpenUpdateDialog,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    else -> {
-                        YourViewOutlinedButton(
-                            text = if (updateState is AppUpdateUiState.Checking) "Checking GitHub Releases..." else "Check for In-App Updates",
-                            icon = Icons.Filled.Refresh,
-                            onClick = onCheckForUpdate,
-                            enabled = updateState !is AppUpdateUiState.Checking,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("check_updates_button")
+                        Text(
+                            text = stringResource(R.string.privacy_backup_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                if (updateState is AppUpdateUiState.UpToDate) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Up to date: v${updateState.versionName} (Build ${updateState.versionCode})",
-                        fontFamily = JetBrainsMono,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                } else if (updateState is AppUpdateUiState.Error) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = updateState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+                Spacer(Modifier.height(12.dp))
+                YourViewSecondaryButton(
+                    text = stringResource(R.string.btn_view_privacy_policy),
+                    icon = Icons.Filled.PrivacyTip,
+                    onClick = onOpenPrivacyPolicy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("privacy_policy_button")
+                )
             }
 
             // 2. Forensic Gatekeeper & Underwriting Engine Rules
@@ -485,12 +461,26 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Exclusively built for YourView (yourview.in). Runs a 100% offline deterministic Indian Bank Statement Analysis engine with optional Online Accuracy Boost & In-App Auto-Updater when connected.",
+                    text = "Exclusively built for YourView (yourview.in). Runs a 100% offline deterministic Indian Bank Statement Analysis engine with optional Online Accuracy Boost & opt-in Cloud Smart Assist when connected.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+    }
+
+    if (showCloudAiConsentDialog) {
+        CloudAiConsentDialog(
+            onConfirmEnable = {
+                showCloudAiConsentDialog = false
+                if (!settings.onlineAccuracyBoostEnabled) {
+                    onOnlineBoostChange(true)
+                }
+                onCloudAiAssistChange(true)
+            },
+            onViewPrivacyPolicy = onOpenPrivacyPolicy,
+            onDismiss = { showCloudAiConsentDialog = false }
+        )
     }
 
     if (showClearConfirm) {

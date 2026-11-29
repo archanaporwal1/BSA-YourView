@@ -45,8 +45,7 @@ class SettingsStore(context: Context) {
             fuzzySelfMatchThreshold = prefs.getInt(KEY_FUZZY_THRESHOLD, 82).coerceIn(70, 95),
             useCompactCurrency = prefs.getBoolean(KEY_COMPACT_CURRENCY, true),
             onlineAccuracyBoostEnabled = prefs.getBoolean(KEY_ONLINE_BOOST, true),
-            cloudAiAssistEnabled = prefs.getBoolean(KEY_CLOUD_AI_ASSIST, true),
-            updateRepoOverride = prefs.getString(KEY_UPDATE_REPO, "") ?: "",
+            cloudAiAssistEnabled = prefs.getBoolean(KEY_CLOUD_AI_ASSIST, false),
             excelExportConfig = excelConfig
         )
     }
@@ -61,7 +60,6 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_COMPACT_CURRENCY, settings.useCompactCurrency)
             .putBoolean(KEY_ONLINE_BOOST, settings.onlineAccuracyBoostEnabled)
             .putBoolean(KEY_CLOUD_AI_ASSIST, settings.cloudAiAssistEnabled)
-            .putString(KEY_UPDATE_REPO, settings.updateRepoOverride)
             .putString(KEY_EXCEL_DATE_FMT, ex.dateFormat.name)
             .putBoolean(KEY_EXCEL_COL_CHEQUE, ex.includeChequeNoColumn)
             .putBoolean(KEY_EXCEL_COL_CATEGORY, ex.includeCategoryColumn)
@@ -84,7 +82,6 @@ class SettingsStore(context: Context) {
         private const val KEY_COMPACT_CURRENCY = "use_compact_currency"
         private const val KEY_ONLINE_BOOST = "online_accuracy_boost_enabled"
         private const val KEY_CLOUD_AI_ASSIST = "cloud_ai_assist_enabled"
-        private const val KEY_UPDATE_REPO = "update_github_repo_override"
 
         private const val KEY_EXCEL_DATE_FMT = "excel_date_format"
         private const val KEY_EXCEL_COL_CHEQUE = "excel_col_cheque"

@@ -473,110 +473,43 @@ class BsaServicesUnitTest {
     }
 
     @Test
-    fun inAppUpdaterServiceParsesManifestAndGitHubReleasesAndComparesVersions() = runBlocking {
-        val manifestJson = """
-            {
-              "appName": "BSA-YourView",
-              "packageName": "in.bsa.yourview",
-              "versionCode": 12,
-              "versionName": "1.2.0",
-              "apkFileName": "BSA-YourView-v1.2.0.apk",
-              "apkUrl": "https://github.com/yourview/bsa-app/releases/download/v1.2.0/BSA-YourView-v1.2.0.apk",
-              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-              "signingCertSha256": "97:BA:ED:2D:87:12:86:35:09:9A:A5:BE:59:B3:38:A2:31:A6:88:F3:95:8D:4D:E6:C5:B1:DC:08:82:E1:5A:64",
-              "fileSizeBytes": 18452000,
-              "releaseNotes": "Hybrid RBI IFSC & In-App Auto-Updater release.",
-              "publishedAtUtc": "2026-11-20T12:00:00Z"
-            }
-        """.trimIndent()
+    fun playStoreComplianceSettingsAndLinksVerifyPlayStoreReadiness() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
 
-        val updater = com.example.bsa.service.InAppUpdaterService(
-            httpFetcher = com.example.bsa.service.HttpTextFetcher { url ->
-                if (url.endsWith("update-manifest.json")) manifestJson else null
-            },
-            defaultRepo = "",
-            defaultManifestUrl = ""
+        // 1. Cloud Smart Assist MUST default to OFF until user grants explicit consent
+        val defaultSettings = AppSettings()
+        assertFalse(defaultSettings.cloudAiAssistEnabled)
+
+        val prefs = context.getSharedPreferences("bsa_yourview_settings", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val loadedDefaults = com.example.bsa.data.SettingsStore(context).load()
+        assertFalse(loadedDefaults.cloudAiAssistEnabled)
+
+        // 2. Privacy policy & Google Play Store update URIs match verified endpoints
+        assertEquals(
+            "https://yourview.in/privacy",
+            com.example.bsa.service.PlayStoreUpdateService.PRIVACY_POLICY_URL
+        )
+        assertEquals(
+            "market://details?id=in.bsa.yourview",
+            com.example.bsa.service.PlayStoreUpdateService.buildPlayStoreMarketUri("in.bsa.yourview").toString()
+        )
+        assertEquals(
+            "https://play.google.com/store/apps/details?id=in.bsa.yourview",
+            com.example.bsa.service.PlayStoreUpdateService.buildPlayStoreWebUri("in.bsa.yourview").toString()
         )
 
-        // Not configured when repo override & default BuildConfig repo/manifest are empty
-        val unconfigured = updater.checkForUpdate(repoOverride = "", currentVersionCode = 1, currentVersionName = "1.0.0")
-        assertTrue(unconfigured is com.example.bsa.service.UpdateCheckOutcome.NotConfigured)
-
-        // Detects newer release when remote versionCode > local versionCode
-        val available = updater.checkForUpdate(repoOverride = "yourview/bsa-app", currentVersionCode = 1, currentVersionName = "1.0.0")
-        assertTrue(available is com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable)
-        val release = (available as com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable).release
-        assertEquals(12, release.versionCode)
-        assertEquals("1.2.0", release.versionName)
-        assertEquals("BSA-YourView-v1.2.0.apk", release.apkFileName)
-        assertEquals(64, release.sha256.length)
-        assertTrue(release.signingCertSha256.startsWith("97:BA:ED:2D"))
-        assertFalse(updater.isCertificateMismatch("97baed2d87128635099aa5be59b338a231a688f3958d4de6c5b1dc0882e15a64", release.signingCertSha256))
-        assertTrue(updater.isCertificateMismatch("AA:BB:CC:DD", release.signingCertSha256))
-        assertFalse(updater.isCertificateMismatch("", release.signingCertSha256))
-
-        // Up-to-date when already on versionCode 12 / 1.2.0
-        val upToDate = updater.checkForUpdate(repoOverride = "yourview/bsa-app", currentVersionCode = 12, currentVersionName = "1.2.0")
-        assertTrue(upToDate is com.example.bsa.service.UpdateCheckOutcome.UpToDate)
-
-        // Fallback to GitHub Releases API JSON when update-manifest.json is absent
-        val ghReleaseJson = """
-            {
-              "tag_name": "v1.3.5",
-              "body": "Performance & OCR improvements",
-              "published_at": "2026-11-21T08:30:00Z",
-              "assets": [
-                {
-                  "name": "BSA-YourView-v1.3.5.apk",
-                  "size": 19200000,
-                  "browser_download_url": "https://github.com/yourview/bsa-app/releases/download/v1.3.5/BSA-YourView-v1.3.5.apk"
-                }
-              ]
-            }
-        """.trimIndent()
-        val fallbackUpdater = com.example.bsa.service.InAppUpdaterService(
-            httpFetcher = com.example.bsa.service.HttpTextFetcher { url ->
-                if (url.contains("api.github.com")) ghReleaseJson else null
-            }
+        // 3. Manifest has zero REQUEST_INSTALL_PACKAGES or broad storage permissions and disables cloud backups
+        val pm = context.packageManager
+        val pkgInfo = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+        val requestedPerms = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertFalse(requestedPerms.contains(android.Manifest.permission.REQUEST_INSTALL_PACKAGES))
+        assertFalse(requestedPerms.contains("android.permission.READ_EXTERNAL_STORAGE"))
+        assertFalse(requestedPerms.contains("android.permission.READ_MEDIA_IMAGES"))
+        assertEquals(
+            0,
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_ALLOW_BACKUP
         )
-        val ghOutcome = fallbackUpdater.checkForUpdate(
-            repoOverride = "https://github.com/yourview/bsa-app/",
-            currentVersionCode = 1,
-            currentVersionName = "1.0.0"
-        )
-        assertTrue(ghOutcome is com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable)
-        assertEquals("1.3.5", (ghOutcome as com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable).release.versionName)
-
-        // Regression test: GitHub Releases API minor bump v1.1.1 must be newer than v1.0.2 (build 2)
-        val minorBumpJson = ghReleaseJson.replace("v1.3.5", "v1.1.1").replace("1.3.5", "1.1.1")
-        val minorUpdater = com.example.bsa.service.InAppUpdaterService(
-            httpFetcher = com.example.bsa.service.HttpTextFetcher { url ->
-                if (url.contains("api.github.com")) minorBumpJson else null
-            }
-        )
-        val minorOutcome = minorUpdater.checkForUpdate(
-            repoOverride = "yourview/bsa-app",
-            currentVersionCode = 2,
-            currentVersionName = "1.0.2"
-        )
-        assertTrue("Expected v1.1.1 to be detected as newer than v1.0.2 (code 2)", minorOutcome is com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable)
-
-        // Per-build GitHub Release tag v1.0.0-b34 must parse versionCode=34 and detect newer than Build 26
-        val perBuildTagJson = ghReleaseJson.replace("v1.3.5", "v1.0.0-b34").replace("1.3.5", "1.0.0-b34")
-        val perBuildUpdater = com.example.bsa.service.InAppUpdaterService(
-            httpFetcher = com.example.bsa.service.HttpTextFetcher { url ->
-                if (url.contains("api.github.com")) perBuildTagJson else null
-            }
-        )
-        val perBuildOutcome = perBuildUpdater.checkForUpdate(
-            repoOverride = "yourview/bsa-app",
-            currentVersionCode = 26,
-            currentVersionName = "1.0.0"
-        )
-        assertTrue(perBuildOutcome is com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable)
-        val perBuildRel = (perBuildOutcome as com.example.bsa.service.UpdateCheckOutcome.UpdateAvailable).release
-        assertEquals("1.0.0", perBuildRel.versionName)
-        assertEquals(34, perBuildRel.versionCode)
     }
 
     @Test

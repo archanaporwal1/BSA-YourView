@@ -9,9 +9,8 @@ and BSA-YourView Kotlin feature module built in the repository:
 2. Auto-discovers all BSA-YourView feature modules (engines, services, data, models, UI screens/components)
    and verifies critical Android packaging resources (manifest, adaptive icon, FileProvider paths).
 3. Decodes CI secrets safely (GOOGLE_SERVICES_JSON_B64, KEYSTORE_BASE64) and provisions .env fallback.
-4. Injects GITHUB_UPDATE_REPO & UPDATE_MANIFEST_URL into BuildConfig (without modifying signingConfigs).
-5. Supports automatic CI versionCode monotonicity (via GITHUB_RUN_NUMBER) & workflow_dispatch versionName.
-6. Generates SHA-256 verified `update-manifest.json` (consumed by InAppUpdaterService.kt) and
+4. Supports automatic CI versionCode monotonicity (via GITHUB_RUN_NUMBER) & workflow_dispatch versionName.
+5. Generates SHA-256 verified release metadata for Play App Bundle (.aab) and APK artifacts alongside
    auto-populated `release-notes.md` + `build-module-manifest.json` for GitHub Releases.
 """
 
@@ -837,9 +836,8 @@ def read_and_sync_version_and_repo(
     dry_run: bool = False,
 ) -> Tuple[str, int, str]:
     """
-    Reads versionName/versionCode from app/build.gradle.kts, optionally applies CI
-    version overrides (never touching signingConfigs/buildTypes), and injects both
-    GITHUB_UPDATE_REPO and UPDATE_MANIFEST_URL so InAppUpdaterService works out-of-the-box.
+    Reads versionName/versionCode from app/build.gradle.kts and optionally applies CI
+    version overrides (never touching signingConfigs/buildTypes).
     """
     gradle_path = os.path.join(app_dir, "build.gradle.kts")
     if not os.path.exists(gradle_path):
@@ -865,7 +863,7 @@ def read_and_sync_version_and_repo(
             count=1,
         )
 
-    # Auto-bump versionCode using GITHUB_RUN_NUMBER in CI so Android always permits in-place upgrades
+    # Auto-bump versionCode using GITHUB_RUN_NUMBER in CI so Play Store & Android always get monotonic codes
     run_number_raw = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
     if auto_bump_code and run_number_raw.isdigit():
         run_num = int(run_number_raw)
@@ -878,24 +876,7 @@ def read_and_sync_version_and_repo(
                 count=1,
             )
 
-    # Inject GITHUB_UPDATE_REPO and UPDATE_MANIFEST_URL when running in GitHub Actions
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    if repo and "/" in repo:
-        manifest_url = f"https://github.com/{repo}/releases/latest/download/update-manifest.json"
-        content, repo_cnt = re.subn(
-            r'(buildConfigField\("String",\s*"GITHUB_UPDATE_REPO",\s*)"(?:[^"\\]|\\.)*"(\))',
-            lambda m: f'{m.group(1)}"\\"{repo}\\""{m.group(2)}',
-            content,
-            count=1,
-        )
-        content, url_cnt = re.subn(
-            r'(buildConfigField\("String",\s*"UPDATE_MANIFEST_URL",\s*)"(?:[^"\\]|\\.)*"(\))',
-            lambda m: f'{m.group(1)}"\\"{manifest_url}\\""{m.group(2)}',
-            content,
-            count=1,
-        )
-        if repo_cnt > 0 or url_cnt > 0:
-            print(f"[ci_injector] Configured in-app updater BuildConfig for {repo}.")
 
     if content != original:
         if not dry_run:
@@ -927,7 +908,7 @@ def build_feature_highlights(inventory: Dict[str, List[str]]) -> List[str]:
         ("PortfolioAndTooltipComponents", "Interactive tap-to-explain metric & eligibility formula tooltips across the dashboard"),
         ("YourViewDesignComponents", "Unified YourView branded UI components with responsive adaptive layouts"),
         ("FraudScreeningService", "10-Point Forensic Fraud & Behavioural Screening engine with weighted Risk Score"),
-        ("InAppUpdaterService", "100% In-App SHA-256 verified APK auto-updater"),
+        ("PlayStoreUpdateService", "Google Play Store updates, explicit Cloud AI opt-in consent & YourView privacy disclosures"),
     ]
     for module_name, desc in mapping:
         if module_name in all_mods:
@@ -981,6 +962,14 @@ def write_github_env_and_outputs(
                 f.write(f"{k.lower()}={v}\n")
 
 
+def _sha256_and_size(file_path: str) -> Tuple[str, int]:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return (h.hexdigest(), os.path.getsize(file_path))
+
+
 def generate_update_manifest_and_notes(
     apk_path: str,
     version_name: str,
@@ -990,26 +979,25 @@ def generate_update_manifest_and_notes(
     manifest_out: str = "update-manifest.json",
     notes_out: str = "release-notes.md",
     release_tag: str = "",
+    aab_path: str = "",
 ) -> None:
     """
-    Computes SHA-256 & file size of the built APK and emits:
-    - update-manifest.json (strictly matching InAppUpdaterService.parseManifestJson)
-    - release-notes.md (auto-populated from discovered BSA-YourView modules)
+    Computes SHA-256 & file sizes of the built APK (and Play Store AAB when present)
+    and emits release metadata + auto-populated release-notes.md.
     """
     if not os.path.isfile(apk_path):
         raise FileNotFoundError(f"APK not found at {apk_path}")
 
-    sha256_hash = hashlib.sha256()
-    with open(apk_path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            sha256_hash.update(chunk)
-    digest_hex = sha256_hash.hexdigest()
-    file_size = os.path.getsize(apk_path)
+    digest_hex, file_size = _sha256_and_size(apk_path)
     apk_filename = os.path.basename(apk_path)
     apk_signing_cert_sha256 = (
         _extract_apk_signing_cert_sha256(apk_path)
         or os.environ.get("SIGNING_CERT_SHA256", "").strip()
     )
+
+    has_aab = bool(aab_path and os.path.isfile(aab_path))
+    aab_digest_hex, aab_size = _sha256_and_size(aab_path) if has_aab else ("", 0)
+    aab_filename = os.path.basename(aab_path) if has_aab else ""
 
     tag = release_tag.strip() or f"v{version_name}"
     apk_url = (
@@ -1017,11 +1005,16 @@ def generate_update_manifest_and_notes(
         if repo and "/" in repo
         else ""
     )
+    aab_url = (
+        f"https://github.com/{repo}/releases/download/{tag}/{aab_filename}"
+        if (has_aab and repo and "/" in repo)
+        else ""
+    )
     published_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     highlights = build_feature_highlights(inventory)
     short_notes = " | ".join(highlights[:4]) if highlights else f"BSA-YourView release {tag}"
 
-    update_manifest = {
+    release_manifest = {
         "versionCode": version_code,
         "versionName": version_name,
         "apkFileName": apk_filename,
@@ -1029,6 +1022,10 @@ def generate_update_manifest_and_notes(
         "sha256": digest_hex,
         "signingCertSha256": apk_signing_cert_sha256,
         "fileSizeBytes": file_size,
+        "aabFileName": aab_filename,
+        "aabUrl": aab_url,
+        "aabSha256": aab_digest_hex,
+        "aabFileSizeBytes": aab_size,
         "releaseNotes": short_notes,
         "publishedAtUtc": published_utc,
         "modulesAdopted": {
@@ -1039,7 +1036,7 @@ def generate_update_manifest_and_notes(
         },
     }
     with open(manifest_out, "w", encoding="utf-8") as f:
-        json.dump(update_manifest, f, indent=2)
+        json.dump(release_manifest, f, indent=2)
         f.write("\n")
 
     md_lines = [
@@ -1049,25 +1046,32 @@ def generate_update_manifest_and_notes(
     ]
     for item in highlights:
         md_lines.append(f"- {item}")
+    md_lines.extend(["", "### Package Verification"])
+    if has_aab:
+        md_lines.extend(
+            [
+                f"- **Google Play Bundle (.aab)**: `{aab_filename}` ({aab_size / (1024 * 1024):.2f} MB)",
+                f"- **AAB SHA-256**: `{aab_digest_hex}`",
+            ]
+        )
     md_lines.extend(
         [
-            "",
-            "### Package Verification",
-            f"- **APK Artifact**: `{apk_filename}` ({file_size / (1024 * 1024):.2f} MB)",
+            f"- **Verification APK**: `{apk_filename}` ({file_size / (1024 * 1024):.2f} MB)",
             f"- **APK SHA-256**: `{digest_hex}`",
             f"- **Signing Cert SHA-256**: `{apk_signing_cert_sha256 or 'N/A'}`",
             f"- **Built At (UTC)**: `{published_utc}`",
             f"- **Detected Kotlin Modules**: {sum(len(v) for v in inventory.values())} files across `{', '.join(k for k, v in inventory.items() if v)}`",
             "",
-            "> Installed BSA-YourView apps will automatically detect this release via `update-manifest.json`, verify the SHA-256 checksum, install in-app, and reopen automatically.",
+            "> Release built with R8 code/resource shrinking and prepared for Google Play Console (.aab) distribution.",
         ]
     )
     with open(notes_out, "w", encoding="utf-8") as f:
         f.write("\n".join(md_lines) + "\n")
 
     print(
-        f"[ci_injector] Generated {manifest_out} (APK SHA-256: {digest_hex[:12]}..., "
-        f"Signing Cert: {apk_signing_cert_sha256[:17] if apk_signing_cert_sha256 else 'N/A'}) and {notes_out}."
+        f"[ci_injector] Generated {manifest_out} (APK SHA-256: {digest_hex[:12]}..."
+        + (f", AAB SHA-256: {aab_digest_hex[:12]}..." if has_aab else "")
+        + f", Signing Cert: {apk_signing_cert_sha256[:17] if apk_signing_cert_sha256 else 'N/A'}) and {notes_out}."
     )
 
 
@@ -1077,10 +1081,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Inspect modules without modifying Gradle/settings files")
     parser.add_argument("--version-name", default="", help="Override versionName (e.g. 1.2.0)")
     parser.add_argument("--auto-bump-code", action="store_true", help="Sync versionCode with GITHUB_RUN_NUMBER when higher")
-    parser.add_argument("--generate-update-manifest", action="store_true", help="Generate update-manifest.json & release-notes.md for built APK")
+    parser.add_argument("--generate-update-manifest", action="store_true", help="Generate release manifest & release-notes.md for built AAB/APK")
     parser.add_argument("--apk", default="", help="Path to built APK when using --generate-update-manifest")
-    parser.add_argument("--release-tag", default="", help="GitHub Release tag (e.g. v1.0.0-b34) used in update-manifest.json apkUrl")
-    parser.add_argument("--manifest-out", default="update-manifest.json", help="Output path for update-manifest.json")
+    parser.add_argument("--aab", default="", help="Path to built Play App Bundle (.aab) when using --generate-update-manifest")
+    parser.add_argument("--release-tag", default="", help="GitHub Release tag (e.g. v1.0.0-b34) used in release manifest URLs")
+    parser.add_argument("--manifest-out", default="update-manifest.json", help="Output path for release manifest JSON")
     parser.add_argument("--notes-out", default="release-notes.md", help="Output path for release-notes.md")
     return parser.parse_args(argv)
 
@@ -1104,6 +1109,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         generate_update_manifest_and_notes(
             apk_path=args.apk,
+            aab_path=args.aab,
             version_name=version_name,
             version_code=version_code,
             repo=repo,

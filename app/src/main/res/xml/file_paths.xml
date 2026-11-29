@@ -2,6 +2,5 @@
 <paths>
     <cache-path name="exports" path="exports/" />
     <cache-path name="samples" path="samples/" />
-    <cache-path name="updates" path="updates/" />
     <files-path name="reports" path="reports/" />
 </paths>

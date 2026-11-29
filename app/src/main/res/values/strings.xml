@@ -63,4 +63,15 @@
     <string name="supported_banks_empty_body">Upload any unlisted Indian co-operative or regional bank ePDF directly — the Universal Parser auto-detects its header, date format, columns, and RBI IFSC code.</string>
     <string name="cd_close_bank_directory">Close supported banks directory</string>
     <string name="cd_clear_search">Clear search</string>
+
+    <string name="cloud_ai_consent_title">Enable Cloud Smart Assist?</string>
+    <string name="cloud_ai_consent_body">Cloud Smart Assist uses encrypted HTTPS (Firebase AI Logic) when you run an analysis while online to classify ambiguous transaction narrations and recover non-standard statement layouts.</string>
+    <string name="cloud_ai_consent_guarantees">• Only uncategorized narration snippets and holder-match hints are processed.\n• Full PDF files, passwords, and device storage are never uploaded.\n• You can disable this toggle at any time in Settings.</string>
+    <string name="btn_enable_cloud_assist">Enable Cloud Assist</string>
+    <string name="btn_keep_offline_only">Keep Offline Only</string>
+    <string name="btn_view_privacy_policy">View Privacy Policy (yourview.in/privacy)</string>
+    <string name="btn_open_play_store_updates">Check Updates on Google Play</string>
+    <string name="privacy_section_title">Privacy, Data Safety &amp; Financial Notice</string>
+    <string name="privacy_non_lender_disclaimer">Underwriting Utility Notice: BSA-YourView is an analytical tool for reviewing Indian bank statements. It does NOT originate, broker, approve, or disburse loans, and has no affiliation with any bank or NBFC.</string>
+    <string name="privacy_backup_notice">On-Device Security: Parsed ePDFs and saved underwriting cases remain strictly on this device with Android cloud backup disabled.</string>
 </resources>

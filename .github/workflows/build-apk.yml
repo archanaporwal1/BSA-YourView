@@ -1,4 +1,4 @@
-name: Build BSA-YourView APK & Publish In-App Update
+name: Build BSA-YourView Play AAB & APK
 
 on:
   push:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   build-and-publish:
-    name: Build, Test & Publish BSA-YourView APK
+    name: Build, Test & Publish BSA-YourView (Play AAB & APK)
     runs-on: ubuntu-latest
 
     steps:
@@ -108,7 +108,7 @@ jobs:
           echo "Running unit tests for auto-adopted modules: $GRADLE_TEST_TASKS"
           $GRADLE_CMD $GRADLE_TEST_TASKS --no-daemon --no-configuration-cache --stacktrace
 
-      - name: Build Android APK
+      - name: Build Signed Play App Bundle (.aab) & Android APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ env.EFFECTIVE_STORE_PASSWORD }}
@@ -118,19 +118,21 @@ jobs:
           TARGET_MOD="${APP_MODULE:-:app}"
           echo "Signing mode: ${SIGNING_MODE:-unknown} | Expected cert SHA-256: ${SIGNING_CERT_SHA256:-N/A}"
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
-            echo "Building signed Release APK for $TARGET_MOD..."
-            $GRADLE_CMD "${TARGET_MOD}:assembleRelease" --no-daemon --no-configuration-cache --stacktrace
+            echo "Building signed Play Store App Bundle (.aab) & Release APK for $TARGET_MOD..."
+            $GRADLE_CMD "${TARGET_MOD}:bundleRelease" "${TARGET_MOD}:assembleRelease" --no-daemon --no-configuration-cache --stacktrace
           else
             echo "Building signed Debug APK for $TARGET_MOD using adopted debug.keystore..."
             $GRADLE_CMD "${TARGET_MOD}:assembleDebug" --no-daemon --no-configuration-cache --stacktrace
           fi
 
-      - name: Package Branded APK & Generate SHA-256 Update Manifest
+      - name: Package Branded Play AAB & APK + Generate Checksums
         id: apk_meta
         run: |
           APP_DIR="${APP_MODULE_DIR:-app}"
+          AAB_PATH=""
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
             APK_PATH=$(find "${APP_DIR}/build/outputs/apk/release" -type f -name "*.apk" 2>/dev/null | head -n 1)
+            AAB_PATH=$(find "${APP_DIR}/build/outputs/bundle/release" -type f -name "*.aab" 2>/dev/null | head -n 1)
           else
             APK_PATH=$(find "${APP_DIR}/build/outputs/apk/debug" -type f -name "*.apk" 2>/dev/null | head -n 1)
           fi
@@ -153,11 +155,21 @@ jobs:
           mkdir -p dist
           BRANDED_APK="dist/BSA-YourView-v${RESOLVED_VER}-b${BUILD_CODE}.apk"
           cp "$APK_PATH" "$BRANDED_APK"
-          echo "Packaged branded APK: $BRANDED_APK (Release Tag: $RELEASE_TAG)"
+          echo "Packaged verification APK: $BRANDED_APK (Release Tag: $RELEASE_TAG)"
+
+          BRANDED_AAB=""
+          AAB_FLAG=()
+          if [ -n "$AAB_PATH" ] && [ -f "$AAB_PATH" ]; then
+            BRANDED_AAB="dist/BSA-YourView-v${RESOLVED_VER}-b${BUILD_CODE}-play.aab"
+            cp "$AAB_PATH" "$BRANDED_AAB"
+            AAB_FLAG=(--aab "$BRANDED_AAB")
+            echo "Packaged Play Store AAB: $BRANDED_AAB"
+          fi
 
           python3 ci_injector.py \
             --generate-update-manifest \
             --apk "$BRANDED_APK" \
+            "${AAB_FLAG[@]}" \
             --version-name "$RESOLVED_VER" \
             --release-tag "$RELEASE_TAG" \
             --manifest-out "dist/update-manifest.json" \
@@ -168,22 +180,24 @@ jobs:
           fi
 
           echo "apk_path=$BRANDED_APK" >> "$GITHUB_OUTPUT"
+          echo "aab_path=$BRANDED_AAB" >> "$GITHUB_OUTPUT"
           echo "version_name=$RESOLVED_VER" >> "$GITHUB_OUTPUT"
           echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Build & Module Manifest Artifacts
+      - name: Upload Build & Play Bundle Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BSA-YourView-${{ steps.apk_meta.outputs.release_tag }}
           path: |
             ${{ steps.apk_meta.outputs.apk_path }}
+            dist/*.aab
             dist/update-manifest.json
             dist/build-module-manifest.json
             dist/release-notes.md
           retention-days: 30
 
-      - name: Publish Signed APK & Update Manifest to GitHub Releases
+      - name: Publish Signed Play AAB & APK to GitHub Releases
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,19 +206,23 @@ jobs:
           VER="${{ steps.apk_meta.outputs.version_name }}"
           CODE="${{ steps.apk_meta.outputs.build_code }}"
           APK="${{ steps.apk_meta.outputs.apk_path }}"
+          AAB="${{ steps.apk_meta.outputs.aab_path }}"
           TITLE="BSA-YourView v${VER} (Build ${CODE})"
 
           FILES=("$APK" "dist/update-manifest.json")
+          if [ -n "$AAB" ] && [ -f "$AAB" ]; then
+            FILES+=("$AAB")
+          fi
           if [ -f dist/build-module-manifest.json ]; then
             FILES+=("dist/build-module-manifest.json")
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; replacing APK & manifest assets..."
+            echo "Release $TAG already exists; replacing Play AAB, APK & manifest assets..."
             gh release upload "$TAG" "${FILES[@]}" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file "dist/release-notes.md" --latest
           else
-            echo "Creating new GitHub Release $TAG (Latest) with signed APK..."
+            echo "Creating new GitHub Release $TAG (Latest) with Play AAB & APK..."
             gh release create "$TAG" "${FILES[@]}" \
               --title "$TITLE" \
               --notes-file "dist/release-notes.md" \
@@ -217,8 +235,11 @@ jobs:
           {
             echo "## BSA-YourView Release Published"
             echo "- **Release**: [$TITLE]($RELEASE_URL)"
-            echo "- **Tag**: \`$TAG\` (marked **Latest** for in-app auto-updater)"
-            echo "- **APK Asset**: \`$(basename "$APK")\`"
+            echo "- **Tag**: \`$TAG\`"
+            if [ -n "$AAB" ]; then
+              echo "- **Play Store AAB**: \`$(basename "$AAB")\`"
+            fi
+            echo "- **Verification APK**: \`$(basename "$APK")\`"
             echo "- **Signing Mode**: \`${SIGNING_MODE:-unknown}\`"
             echo "- **Signing Cert SHA-256**: \`${SIGNING_CERT_SHA256:-N/A}\`"
           } >> "$GITHUB_STEP_SUMMARY"

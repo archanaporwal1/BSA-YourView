@@ -129,8 +129,7 @@ data class AppSettings(
     val fuzzySelfMatchThreshold: Int = 82,
     val useCompactCurrency: Boolean = true,
     val onlineAccuracyBoostEnabled: Boolean = true,
-    val cloudAiAssistEnabled: Boolean = true,
-    val updateRepoOverride: String = "",
+    val cloudAiAssistEnabled: Boolean = false,
     val excelExportConfig: ExcelExportConfig = ExcelExportConfig()
 )
 

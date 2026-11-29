@@ -62,8 +62,6 @@ fun BrandTopHeader(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     isOnlineBoostActive: Boolean = false,
-    hasUpdateAvailable: Boolean = false,
-    onOpenUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -119,32 +117,6 @@ fun BrandTopHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (hasUpdateAvailable) {
-                        IconButton(
-                            onClick = onOpenUpdate,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("header_update_badge")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0x33F59E0B),
-                                border = BorderStroke(1.dp, Color(0x99FBBF24))
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(34.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.SystemUpdate,
-                                        contentDescription = "New app update available",
-                                        tint = Color(0xFFFDE68A),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
 
                     Surface(
                         shape = RoundedCornerShape(20.dp),
