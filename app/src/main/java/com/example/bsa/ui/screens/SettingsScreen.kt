@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,6 +47,9 @@ fun SettingsScreen(
     onCloudAiAssistChange: (Boolean) -> Unit,
     onOpenPlayStoreUpdates: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
+    onOpenTermsOfService: () -> Unit = {},
+    onOpenHelpGuide: () -> Unit = {},
+    onContactSupport: () -> Unit = {},
     onOpenExcelConfig: () -> Unit,
     onClearAllCases: () -> Unit,
     modifier: Modifier = Modifier
@@ -156,7 +160,7 @@ fun SettingsScreen(
                 )
             }
 
-            // 1b. 11-Tab Excel Output Configuration Card
+            // 1b. 18-Tab Excel Output Configuration Card
             LedgerCard {
                 val excelCfg = settings.excelExportConfig
                 val activeCols = excelCfg.activeLedgerColumnHeaders().size
@@ -331,16 +335,85 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Email,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Support Mail: ${stringResource(R.string.support_email)}",
+                            fontFamily = JetBrainsMono,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
-                YourViewSecondaryButton(
-                    text = stringResource(R.string.btn_view_privacy_policy),
-                    icon = Icons.Filled.PrivacyTip,
-                    onClick = onOpenPrivacyPolicy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .testTag("privacy_policy_button")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    YourViewSecondaryButton(
+                        text = stringResource(R.string.btn_view_privacy_policy),
+                        icon = Icons.Filled.PrivacyTip,
+                        onClick = onOpenPrivacyPolicy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("privacy_policy_button")
+                    )
+                    YourViewOutlinedButton(
+                        text = stringResource(R.string.btn_view_terms),
+                        icon = Icons.Filled.Gavel,
+                        onClick = onOpenTermsOfService,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("terms_of_service_button")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    YourViewOutlinedButton(
+                        text = "Help & Guide",
+                        icon = Icons.AutoMirrored.Filled.HelpOutline,
+                        onClick = onOpenHelpGuide,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("help_guide_button")
+                    )
+                    YourViewSecondaryButton(
+                        text = "Support Mail",
+                        icon = Icons.Filled.Email,
+                        onClick = onContactSupport,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("support_email_button")
+                    )
+                }
             }
 
             // 2. Forensic Gatekeeper & Underwriting Engine Rules
@@ -473,7 +546,7 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Exclusively built for YourView (yourview.in). Runs a 100% offline deterministic Indian Bank Statement Analysis engine with optional Online Accuracy Boost & opt-in Cloud Smart Assist when connected.",
+                    text = "Exclusively built for YourView (yourview.in). Runs a 100% offline deterministic Indian Bank Statement Analysis engine with optional Online Accuracy Boost & opt-in Cloud Smart Assist when connected. Support: yourview.in@gmail.com",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

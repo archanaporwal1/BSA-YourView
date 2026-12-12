@@ -189,8 +189,8 @@ fun YvBrandLogoBadge(
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(cornerRadius),
-        color = Color(0xFF131720),
-        border = BorderStroke(1.dp, Color(0x66E4C16F))
+        color = Color(0xFF0F2A4A),
+        border = BorderStroke(1.dp, Color(0x8810B981))
     ) {
         Image(
             painter = painterResource(id = R.drawable.yv_brand_logo),
@@ -1007,7 +1007,7 @@ private fun RiskCountChip(label: String, color: Color) {
 }
 
 /**
- * Real-time LinearProgressIndicator panel shown while generating the 11-tab Excel (.xlsx) workbook.
+ * Real-time LinearProgressIndicator panel shown while generating the 18-tab Excel (.xlsx) workbook.
  */
 @Composable
 fun ExcelExportProgressPanel(

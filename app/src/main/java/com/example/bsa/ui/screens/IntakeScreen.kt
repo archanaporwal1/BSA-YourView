@@ -838,7 +838,7 @@ private fun ApplicantFacilityFormSection(
             text = if (!uiState.forceOfflineAnalysisMode && uiState.isDeviceOnline) {
                 "Online Hybrid Complex Mode verifies up to 40 IFSCs, maps 22+ UPI VPA handles, enriches merchant/statutory narrations, syncs state RBI holidays & computes live Offline-vs-Online diffs."
             } else {
-                "100% Offline Deterministic Mode audits all 55+ banks locally on-device with zero network calls and still shows the full Offline-vs-Online capability breakdown."
+                "100% Offline Deterministic Mode audits all 130+ RBI banks & universal Indian ePDFs locally on-device with zero network calls and still shows the full Offline-vs-Online capability breakdown."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant

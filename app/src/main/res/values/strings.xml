@@ -3,12 +3,18 @@
     <string name="brand_title">BSA-YourView</string>
     <string name="brand_subtitle">YourView • yourview.in</string>
     <string name="brand_tagline">100% Offline Deterministic Statement Underwriting</string>
+    <string name="support_email">yourview.in@gmail.com</string>
 
     <string name="nav_analyze">Analyze</string>
     <string name="nav_report">Report</string>
     <string name="nav_tools">Tools</string>
     <string name="nav_history">Cases</string>
     <string name="nav_settings">Settings</string>
+
+    <string name="welcome_headline">BSA-YourView</string>
+    <string name="welcome_subtitle">Institutional Bank Statement Analyzer &amp; Underwriting Desk</string>
+    <string name="welcome_btn_continue">Open Workspace</string>
+    <string name="welcome_privacy_pill">On-Device Processing • Play Store Compliant</string>
 
     <string name="upload_zone_title">Select Bank Statement ePDFs</string>
     <string name="upload_zone_subtitle">Queue statements for one or multiple bank accounts simultaneously (password-protected auto-prompted)</string>
@@ -49,9 +55,10 @@
     <string name="cd_remove_file">Remove PDF file</string>
     <string name="cd_toggle_password">Toggle password visibility</string>
     <string name="cd_delete_case">Delete saved case</string>
-    <string name="cd_brand_logo">BSA-YourView emblem</string>
+    <string name="cd_brand_logo">BSA-YourView emblem with YV watermark</string>
     <string name="cd_toggle_theme">Toggle dark or light theme</string>
     <string name="cd_back">Navigate back</string>
+    <string name="cd_close_legal_dialog">Close legal and help window</string>
 
     <string name="excel_config_title">Excel Output Configuration</string>
     <string name="excel_config_subtitle">Customize columns, date formats &amp; formulas for your 18-tab .xlsx</string>
@@ -73,9 +80,12 @@
     <string name="cloud_ai_consent_guarantees">• Only uncategorized narration snippets and holder-match hints are processed.\n• Full PDF files, passwords, and device storage are never uploaded.\n• You can disable this toggle at any time in Settings.</string>
     <string name="btn_enable_cloud_assist">Enable Cloud Assist</string>
     <string name="btn_keep_offline_only">Keep Offline Only</string>
-    <string name="btn_view_privacy_policy">View Privacy Policy (yourview.in/privacy)</string>
+    <string name="btn_view_privacy_policy">Privacy Policy</string>
+    <string name="btn_view_terms">Terms of Use</string>
+    <string name="btn_view_help">Help &amp; User Guide</string>
+    <string name="btn_contact_support">Email Support (yourview.in@gmail.com)</string>
     <string name="btn_open_play_store_updates">Check Updates on Google Play</string>
-    <string name="privacy_section_title">Privacy, Data Safety &amp; Financial Notice</string>
+    <string name="privacy_section_title">Privacy, Terms, Help &amp; Support</string>
     <string name="privacy_non_lender_disclaimer">Underwriting Utility Notice: BSA-YourView is an analytical tool for reviewing Indian bank statements. It does NOT originate, broker, approve, or disburse loans, and has no affiliation with any bank or NBFC.</string>
-    <string name="privacy_backup_notice">On-Device Security: Parsed ePDFs and saved underwriting cases remain strictly on this device with Android cloud backup disabled.</string>
+    <string name="privacy_backup_notice">On-Device Security: Parsed ePDFs, 18-tab Excel exports, and saved underwriting cases remain strictly on this device with Android cloud backup disabled. Support: yourview.in@gmail.com</string>
 </resources>

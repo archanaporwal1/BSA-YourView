@@ -607,7 +607,7 @@ fun OfflineVsOnlineCapabilitiesTable(modifier: Modifier = Modifier) {
         listOf(
             Triple(
                 "PDF & Layout Parsing",
-                "100% on-device PDFBox parser (55+ banks & tabular formats).",
+                "100% on-device PDFBox parser (130+ RBI banks & Universal any-bank formats).",
                 "On-device PDFBox + AI layout recovery when non-standard PDFs yield 0 rows."
             ),
             Triple(

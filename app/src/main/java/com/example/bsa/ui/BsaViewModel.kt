@@ -755,7 +755,7 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Live exact-date re-computation on Dashboard: recalculates KPIs, 35-row metrics, EOD matrix,
-     * OD utilization, Loan Track, 10 Fraud Triggers, Transactions, and 11-tab Excel export
+     * OD utilization, Loan Track, 10 Fraud Triggers, Transactions, and 18-tab Excel export
      * strictly for the selected date range [startIso..endIso].
      */
     fun applyDashboardDateFilter(startIso: String?, endIso: String?) {
@@ -1565,12 +1565,14 @@ class BsaViewModel(application: Application) : AndroidViewModel(application) {
     private fun queryFileMeta(context: Context, uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "statement.pdf"
         var size = 0L
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-                if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                }
             }
         }
         return name to size

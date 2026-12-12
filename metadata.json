@@ -1,6 +1,6 @@
 {
   "name": "BSA-YourView",
-  "description": "BSA-YourView by YourView (yourview.in) — Standalone offline bank statement forensic gatekeeper, PDFBox table parser, OD/CC underwriting engine, 10-point fraud screener, and 11-tab Excel exporter.",
+  "description": "BSA-YourView by YourView (yourview.in) — Standalone offline bank statement forensic gatekeeper, PDFBox table parser (130+ Indian banks & universal parser), OD/CC underwriting engine, 8-segment loan & OD/EMI tools, 10-point fraud screener, and 18-tab Excel exporter.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

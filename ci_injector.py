@@ -901,7 +901,7 @@ def build_feature_highlights(inventory: Dict[str, List[str]]) -> List[str]:
     mapping = [
         ("PortfolioRiskEngine", "Multi-Account Statement Queue & Consolidated Portfolio Risk view with cross-bank contra transfer elimination"),
         ("PdfSummaryReportGenerator", "Branded 2-page client-ready BSA-YourView PDF Summary export (.pdf) & ShareSheet support"),
-        ("EligibilityCalculatorService", "4-Segment Indian Banking Eligibility Calculator (Auto Loan, Business Loan, Working Capital, Home Loan)"),
+        ("EligibilityCalculatorService", "8-Segment Indian Banking Eligibility Calculator (Auto, Business, OD/CC, Home, LAP, Machinery, Personal & Unsecured) + OD Interest & Term EMI tools"),
         ("ExcelReportGenerator", "18-Tab Institutional Underwriting Excel workbook (.xlsx) with live formulas & deep analytics"),
         ("DeepUnderwritingAnalytics", "Internal Credits, Cheque Bounces, EMI/NACH Returns, Cash Mix & Counterparty Concentration tracking"),
         ("UnderwriterCamModels", "Underwriter 360 CAM Workbench (CIBIL/Bureau, GST/ITR DSCR, Drawing Power & Collateral LTV)"),

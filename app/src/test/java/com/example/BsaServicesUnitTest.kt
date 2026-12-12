@@ -485,10 +485,27 @@ class BsaServicesUnitTest {
         val loadedDefaults = com.example.bsa.data.SettingsStore(context).load()
         assertFalse(loadedDefaults.cloudAiAssistEnabled)
 
-        // 2. Privacy policy & Google Play Store update URIs match verified endpoints
+        // 2. Privacy policy, Terms, Help, Support Email & Google Play Store update URIs match verified endpoints
+        assertEquals(
+            "yourview.in@gmail.com",
+            com.example.bsa.service.PlayStoreUpdateService.SUPPORT_EMAIL
+        )
         assertEquals(
             "https://yourview.in/privacy",
             com.example.bsa.service.PlayStoreUpdateService.PRIVACY_POLICY_URL
+        )
+        assertEquals(
+            "https://yourview.in/terms",
+            com.example.bsa.service.PlayStoreUpdateService.TERMS_OF_SERVICE_URL
+        )
+        assertEquals(
+            "https://yourview.in/help",
+            com.example.bsa.service.PlayStoreUpdateService.HELP_CENTER_URL
+        )
+        assertTrue(
+            com.example.bsa.service.PlayStoreUpdateService.buildSupportMailUri()
+                .toString()
+                .startsWith("mailto:yourview.in@gmail.com")
         )
         assertEquals(
             "market://details?id=in.bsa.yourview",
@@ -499,7 +516,18 @@ class BsaServicesUnitTest {
             com.example.bsa.service.PlayStoreUpdateService.buildPlayStoreWebUri("in.bsa.yourview").toString()
         )
 
-        // 3. Manifest has zero REQUEST_INSTALL_PACKAGES or broad storage permissions and disables cloud backups
+        // 3. Adaptive launcher icon & YV watermark logo drawables are bundled cleanly
+        val res = context.resources
+        val pkgName = context.packageName
+        assertTrue(res.getIdentifier("ic_launcher", "mipmap", pkgName) != 0)
+        assertTrue(res.getIdentifier("ic_launcher_round", "mipmap", pkgName) != 0)
+        assertTrue(res.getIdentifier("ic_launcher_foreground", "drawable", pkgName) != 0)
+        assertTrue(res.getIdentifier("ic_launcher_background", "drawable", pkgName) != 0)
+        assertTrue(res.getIdentifier("bsa_yourview_logo", "drawable", pkgName) != 0)
+        assertTrue(res.getIdentifier("yv_brand_logo", "drawable", pkgName) != 0)
+        assertEquals("yourview.in@gmail.com", context.getString(com.example.R.string.support_email))
+
+        // 4. Manifest has zero REQUEST_INSTALL_PACKAGES or broad storage permissions and disables cloud backups
         val pm = context.packageManager
         val pkgInfo = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
         val requestedPerms = pkgInfo.requestedPermissions?.toSet().orEmpty()
